@@ -37,3 +37,16 @@ Run these commands in `nix develop` from the repository root.
    See the [Hex publishing guide](https://hex.pm/docs/publish).
 5. Verify the release from a separate Mix project. Check the package page on
    Hex and the API reference and source links on HexDocs.
+
+## Deploy the project website
+
+Before the first push to `main`, set the publishing source to **GitHub
+Actions** in the repository's **Settings → Pages**. The
+[site workflow][site-workflow] publishes `site/` when its files or the
+workflow change on `main`. If the first push already triggered a run before
+Pages was configured, rerun the workflow from the Actions tab after setup.
+Open the URL shown in the `github-pages` deployment and check that the page
+and logo load.
+See [Publishing with a custom GitHub Actions workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#publishing-with-a-custom-github-actions-workflow).
+
+[site-workflow]: https://github.com/mjrusso/sturdy/blob/main/.github/workflows/site.yml
