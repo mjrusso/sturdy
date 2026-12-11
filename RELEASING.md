@@ -16,11 +16,13 @@ Run these commands in `nix develop` from the repository root.
    ```sh
    just bootstrap deps
    just precommit
+   mix kettlecorn.install
+   just test-kettlecorn
    just docs package
    ```
 
-   Open `doc/index.html` and review the Hex build's file list. It should
-   include `LICENSE` and `test/support/store_contract.ex`.
+   Open `doc/readme.html` and review the Hex build's file list for `LICENSE`, `priv/guest/runtime.ex`, and
+   `test/support/store_contract.ex`.
 3. Commit and push the release changes, then push the matching Git tag.
    For version 0.1.0:
 
@@ -28,9 +30,9 @@ Run these commands in `nix develop` from the repository root.
    git tag -a v0.1.0 -m "Sturdy 0.1.0"
    git push origin v0.1.0
    ```
-4. Sign in with `mix hex.user auth` if needed. Use `mix hex.publish --dry-run`
-   to build and check the package locally, then publish the package and its
-   docs with `mix hex.publish`.
+4. Sign in with `mix hex.user auth` if
+   needed. Use `mix hex.publish --dry-run` to build and check the package
+   locally, then publish the package and its docs with `mix hex.publish`.
    See the [Hex publishing guide](https://hex.pm/docs/publish).
 5. Verify the release from a separate Mix project. Check the package page on
    Hex and the API reference and source links on HexDocs.

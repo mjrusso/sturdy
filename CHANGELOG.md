@@ -21,5 +21,8 @@ the top and reusing recorded outcomes for matching calls.
 - Applications supply their own storage and handlers. Sturdy includes an
   in-memory store, a store contract test, and a runtime for trusted code in
   the host BEAM.
+- The optional Kettlecorn adapter compiles and checks programs for replay
+  and runs them in a sandbox. Each successful build returns a new bundle
+  path to keep with the program version.
 - `Sturdy.Journal` documents the journal records, and `Sturdy.Key` documents
   version 1 of the call-key format.

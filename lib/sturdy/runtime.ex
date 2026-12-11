@@ -22,7 +22,13 @@ defmodule Sturdy.Runtime do
   @type program_outcome :: {:returned, json_value()} | {:raised, String.t()} | {:crashed, term()}
   @type exit_reason :: program_outcome() | {:start, term()}
 
-  @typedoc "The program's module and function."
+  @typedoc """
+  The program's module and function. With `Sturdy.Runtime.Kettlecorn`,
+  name a module that exists only in the guest by its alias, such as
+  `{Program, :run}`, which needs only the atom on the host. It also takes
+  the module's name as a string, such as `"Elixir.Program"`, so a host
+  that reads the name from user input doesn't create atoms.
+  """
   @type entry :: {module() | String.t(), atom()}
 
   @doc """

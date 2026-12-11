@@ -34,7 +34,7 @@ defmodule Sturdy.MixProject do
     [
       licenses: ["Apache-2.0"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib mix.exs .formatter.exs README.md CHANGELOG.md LICENSE
+      files: ~w(lib priv mix.exs .formatter.exs README.md CHANGELOG.md LICENSE
            test/support/store_contract.ex)
     ]
   end
@@ -53,8 +53,10 @@ defmodule Sturdy.MixProject do
           Sturdy.Handler,
           Sturdy.Runtime,
           Sturdy.Runtime.Process,
+          Sturdy.Runtime.Kettlecorn,
           Sturdy.Runtime.Program
         ],
+        Tools: [Sturdy.Check],
         "Data formats": [Sturdy.Key]
       ]
     ]
@@ -62,6 +64,7 @@ defmodule Sturdy.MixProject do
 
   defp deps do
     [
+      {:kettlecorn, "~> 0.4.0", optional: true},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ex_dna, "~> 1.5", only: [:dev, :test], runtime: false},

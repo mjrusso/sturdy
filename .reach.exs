@@ -12,6 +12,7 @@ program = ["Sturdy.Program", "Sturdy.Runtime", "Sturdy.Runtime.Program", "Sturdy
       "Sturdy.Branches",
       "Sturdy.Call",
       "Sturdy.Callback",
+      "Sturdy.Check",
       "Sturdy.Handler",
       "Sturdy.Journal",
       "Sturdy.Journal.InvalidRecord",
@@ -20,6 +21,8 @@ program = ["Sturdy.Program", "Sturdy.Runtime", "Sturdy.Runtime.Program", "Sturdy
       "Sturdy.Worker",
       "Sturdy.Worker.Attempt",
       "Sturdy.Worker.Activation",
+      "Sturdy.Runtime.Kettlecorn",
+      "Sturdy.Runtime.Kettlecorn.*",
       "Sturdy.Store",
       "Sturdy.Store.*"
     ]

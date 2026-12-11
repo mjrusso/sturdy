@@ -4,6 +4,10 @@ default:
 test:
     mix test
 
+# Needs the Kettlecorn runtime: `mix kettlecorn.install`.
+test-kettlecorn:
+    mix test --only kettlecorn
+
 compile:
     mix compile --warnings-as-errors
 

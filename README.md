@@ -20,12 +20,14 @@ code would reuse, which new calls it would reach, and where it would wait
 or finish.
 
 Write the program as an Elixir function that uses `Sturdy.Program`. Your
-application supplies handlers and decides when to start workers. If a
-call's outcome hasn't been recorded, Sturdy may dispatch it again. Use an
-idempotency key for calls with side effects so a repeated submission
-doesn't create duplicate work. A handler can also save a job ID with
-`Sturdy.put_data/2` and, when the call is dispatched again, look up that
-job instead of submitting a new one.
+application supplies handlers and decides when to start workers. Programs
+run in your BEAM, or in a
+[Kettlecorn sandbox](#run-a-program-in-a-kettlecorn-sandbox) for untrusted
+code. If a call's outcome hasn't been recorded, Sturdy may dispatch it
+again. Use an idempotency key for calls with side effects so a repeated
+submission doesn't create duplicate work. A handler can also save a job ID
+with `Sturdy.put_data/2` and, when the call is dispatched again, look up
+that job instead of submitting a new one.
 
 The [quickstart](#quickstart) fixes a failed purchase run in one script.
 
@@ -180,7 +182,8 @@ version the run uses, along with its calls, signals, and outcomes.
 
 A **program version** is a label your application chooses, such as `"v1"`.
 Sturdy stores only the label. Your application maps each label to the code
-for that version, such as a module.
+for that version: a module for the Process runtime, or a compiled bundle
+for the Kettlecorn runtime.
 
 A **call** is a request the program makes through `Sturdy.Program`:
 external work with `call/3`, a signal wait, a sleep, or a clock read. The
@@ -222,9 +225,12 @@ Work already dispatched to a handler may continue after a timeout.
 
 Use `now/0` for the clock and call a handler for I/O or random values.
 An unrecorded clock read or random value can make a replay take a
-different path. Sturdy doesn't check for these. Call arguments,
-outcomes, signals, and program return values use the journal payload
-format described in [`Sturdy.Program`][program-api]. For example,
+different path. The default Process runtime doesn't check for these.
+Compiling with the Kettlecorn runtime runs a
+[replay check](#check-a-program-for-replay) that flags direct clock reads
+and randomness. Call arguments, outcomes, signals, and program return
+values use the journal payload format described in
+[`Sturdy.Program`][program-api]. For example,
 `%{status: :approved}` becomes `%{"status" => "approved"}`.
 
 Calls in `parallel_map/2` belong to the branch for that item. Pass
@@ -244,8 +250,9 @@ Use `input:` for the argument to the program function.
 
 Implement [`Sturdy.Store`][store-api] to keep the journal across host
 restarts. Sturdy includes an in-memory store for tests. The
-default [runtime][runtime-api], `Sturdy.Runtime.Process`, runs trusted
-programs in the host BEAM.
+default [runtime][runtime-api], `Sturdy.Runtime.Process`, runs programs in
+the host BEAM. To run untrusted code or check programs for replay, see
+[the Kettlecorn runtime](#run-a-program-in-a-kettlecorn-sandbox).
 
 ### Handle external calls
 
@@ -415,6 +422,67 @@ committing an edit that changes the order.
 
 See [`Sturdy.Journal`][journal-api] for the record format.
 
+## Run a program in a Kettlecorn sandbox
+
+The default [Process runtime][process-runtime] runs the program in the host
+BEAM, with the same access as the rest of your application. The
+[Kettlecorn runtime][kettlecorn-runtime] runs it in a sandboxed VM, and the
+worker, journal store, and handler stay in the host. With Kettlecorn:
+
+- You can run programs from users or other untrusted sources.
+- `Sturdy.Runtime.Kettlecorn.compile/2` rejects direct clock reads,
+  randomness, and message passing before a run starts.
+- A preview skips handler dispatch. Unless you enable network or HTTP
+  access under `:vm`, it also can't make network requests.
+- Each version compiles into its own bundle, so every version can use the
+  same module name. With the Process runtime, versions loaded into the same
+  BEAM need different module names.
+
+Add `{:kettlecorn, "~> 0.4.0"}` to the host project's dependencies, run
+`mix deps.get`, then run `mix kettlecorn.install`. Suppose `program.ex`
+defines `Program.run/1`. Compile it into a bundle:
+
+```elixir
+entry = {Program, :run}
+version = "v1"
+out = Path.join("build", version)
+
+{:ok, bundle} =
+  Sturdy.Runtime.Kettlecorn.compile(%{"lib/program.ex" => File.read!("program.ex")},
+    app: :program,
+    out: out,
+    entry: entry
+  )
+
+runtime = {Sturdy.Runtime.Kettlecorn, app: bundle}
+```
+
+Pass `entry: entry`, `runtime: runtime`, and `program_version: version` to
+`Sturdy.Worker.start_link/1` with the other worker options. Use
+`{Program, :run}` even if the module is compiled only in the guest. If the
+module name comes from user input, pass it as a string such as
+`"Elixir.Program"`.
+
+Keep the returned bundle path for each version a run can select. Compile
+each version into a separate `out:` directory so you can remove that
+directory when no run uses the version.
+
+### Check a program for replay
+
+`compile/2` runs [`Sturdy.Check`][check-api] on the compiled program's call
+report. The checker flags operations such as direct clock reads,
+randomness, and message sends or receives. For a failed check, the
+compiler returns `{:error, {:check, refusals}}`. Format each refusal with
+`Sturdy.Check.format/1`.
+
+### Set sandbox limits
+
+For user-supplied code, set finite `:max_fuel` and `:max_lifetime` values
+under the runtime's `:vm` option. The lifetime includes time spent waiting.
+Compilation runs the program's macros, so bound it too, with the same
+limits under `compile/2`'s `:compile` option. See
+[Kettlecorn's sandbox limits][kettlecorn-sandbox].
+
 ## Development
 
 The Nix development shell supplies Elixir 1.20, Erlang/OTP 29, and `just`.
@@ -428,6 +496,13 @@ just precommit
 
 `just precommit` runs `credo-diff`, which compares against `HEAD` by default.
 Set `STURDY_BASE` to a branch or commit to include committed changes.
+
+To run the Kettlecorn integration tests:
+
+```sh
+mix kettlecorn.install
+just test-kettlecorn
+```
 
 Run `just docs` to generate the API reference and `just package` to build the
 Hex archive locally. See the
@@ -445,6 +520,10 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [handler-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/handler.ex
 [runtime-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/runtime.ex
 [worker-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/worker.ex
+[process-runtime]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/runtime/process.ex
+[kettlecorn-runtime]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/runtime/kettlecorn.ex
+[check-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/check.ex
 [preview-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/preview.ex
 [journal-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/journal.ex
 [key-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/key.ex
+[kettlecorn-sandbox]: https://hexdocs.pm/kettlecorn/sandbox.html

@@ -1,1 +1,1 @@
-ExUnit.start(assert_receive_timeout: 1_000)
+ExUnit.start(exclude: [:kettlecorn], assert_receive_timeout: 1_000)
