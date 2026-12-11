@@ -30,6 +30,8 @@ with `Sturdy.put_data/2` and, when the call is dispatched again, look up
 that job instead of submitting a new one.
 
 The [quickstart](#quickstart) fixes a failed purchase run in one script.
+The [approval example][approval-example] persists an edit in [Slap][slap] and
+resumes the edited run in a fresh BEAM.
 
 ## Install
 
@@ -174,6 +176,10 @@ notebook at $12: approved
 `FixedPurchase.run/1` from the top and uses the journal to answer both the
 quote request and the approval wait.
 
+The quickstart keeps the journal in memory, so it lasts only as long as the
+script. To resume a run in a fresh BEAM, follow
+[Stop and resume the run][approval-resume] in the approval example.
+
 ## Concepts
 
 A **run** has a run ID, an input supplied by your application, and a
@@ -249,7 +255,8 @@ Pass `run_id:`, `entry: {module, function}`, `program_version:`, and
 Use `input:` for the argument to the program function.
 
 Implement [`Sturdy.Store`][store-api] to keep the journal across host
-restarts. Sturdy includes an in-memory store for tests. The
+restarts. Sturdy includes an in-memory store for tests, and the
+[approval example][approval-example] shows a persistent adapter. The
 default [runtime][runtime-api], `Sturdy.Runtime.Process`, runs programs in
 the host BEAM. To run untrusted code or check programs for replay, see
 [the Kettlecorn runtime](#run-a-program-in-a-kettlecorn-sandbox).
@@ -473,7 +480,8 @@ directory when no run uses the version.
 report. The checker flags operations such as direct clock reads,
 randomness, and message sends or receives. For a failed check, the
 compiler returns `{:error, {:check, refusals}}`. Format each refusal with
-`Sturdy.Check.format/1`.
+`Sturdy.Check.format/1`. The [approval example][approval-clock-check]
+shows the diagnostic for a direct clock read.
 
 ### Set sandbox limits
 
@@ -514,6 +522,10 @@ Sturdy is licensed under the [Apache License 2.0](LICENSE).
 
 Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 
+[approval-example]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md
+[approval-resume]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#stop-and-resume-the-run
+[approval-clock-check]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#check-an-edited-guest-program
+[slap]: https://hex.pm/packages/slap_streams
 [program-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/program.ex
 [host-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy.ex
 [store-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/store.ex

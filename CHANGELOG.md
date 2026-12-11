@@ -24,5 +24,7 @@ the top and reusing recorded outcomes for matching calls.
 - The optional Kettlecorn adapter compiles and checks programs for replay
   and runs them in a sandbox. Each successful build returns a new bundle
   path to keep with the program version.
+- The approval example uses Slap to persist an edit and resume the selected
+  program in a new BEAM.
 - `Sturdy.Journal` documents the journal records, and `Sturdy.Key` documents
   version 1 of the call-key format.

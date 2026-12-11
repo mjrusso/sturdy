@@ -11,7 +11,7 @@ for matching calls. Handlers may receive unfinished calls again.
   framework, database, or consumer-specific dependencies. An application
   supplies storage (`Sturdy.Store`) and the calls Sturdy doesn't make itself
   (`Sturdy.Handler`). A runtime adapter (`Sturdy.Runtime`) runs the program.
-- Keep Kettlecorn optional.
+- Keep Kettlecorn optional and Slap confined to `examples/approval/`.
 - The key format in `Sturdy.Key` is a data format: every stored result is
   found by it. Change it only as a new version that still reads the old one,
   and keep the version 1 test values unchanged.
