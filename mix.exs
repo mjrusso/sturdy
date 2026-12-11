@@ -3,6 +3,7 @@ defmodule Sturdy.MixProject do
 
   @version "0.1.0"
   @source_url "https://github.com/mjrusso/sturdy"
+  @homepage_url "https://mjrusso.github.io/sturdy/"
 
   def project do
     [
@@ -16,7 +17,8 @@ defmodule Sturdy.MixProject do
       package: package(),
       docs: docs(),
       name: "Sturdy",
-      source_url: @source_url
+      source_url: @source_url,
+      homepage_url: @homepage_url
     ]
   end
 
@@ -33,9 +35,9 @@ defmodule Sturdy.MixProject do
   defp package do
     [
       licenses: ["Apache-2.0"],
-      links: %{"GitHub" => @source_url},
+      links: %{"GitHub" => @source_url, "Website" => @homepage_url},
       files: ~w(lib priv mix.exs .formatter.exs README.md CHANGELOG.md LICENSE
-           test/support/store_contract.ex)
+           site/assets/sturdy.png test/support/store_contract.ex)
     ]
   end
 
@@ -43,6 +45,7 @@ defmodule Sturdy.MixProject do
     [
       main: "readme",
       extras: ["README.md", "CHANGELOG.md", "LICENSE"],
+      assets: %{"site/assets" => "site/assets"},
       source_ref: "main",
       groups_for_modules: [
         Programs: [Sturdy.Program],

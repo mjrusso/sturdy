@@ -1,3 +1,5 @@
+![Sturdy. Pause, edit, and resume Elixir programs.](site/assets/sturdy.png)
+
 # Sturdy
 
 Sturdy is a durable execution library for Elixir. A program that uses

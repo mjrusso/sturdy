@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sturdy</title>
+    <link rel="icon" href="data:," />
+    <meta name="description" content="Pause, edit, and resume Elixir programs with Sturdy." />
+    <style>
+      :root {
+        background: #fae8cf;
+        color: #251c16;
+        font-family: system-ui, sans-serif;
+        font-size: 106.25%;
+        line-height: 1.6;
+      }
+
+      body {
+        max-width: 46rem;
+        margin: 0 auto;
+        padding: 1.5rem 1rem 2rem;
+      }
+
+      h1 {
+        margin: 0 0 1.75rem;
+      }
+
+      h1 img {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+
+      h2 {
+        margin: 1.5rem 0 0.5rem;
+        font-size: 1.15rem;
+      }
+
+      ul {
+        margin: 0;
+        padding-left: 1.25rem;
+      }
+
+      li {
+        margin: 0.3rem 0;
+      }
+
+      a {
+        color: #175751;
+        text-underline-offset: 0.16em;
+      }
+
+      a:hover {
+        color: #753712;
+      }
+
+      a:focus-visible {
+        outline: 2px solid currentColor;
+        outline-offset: 3px;
+      }
+
+      ::selection {
+        background: #175751;
+        color: #fff;
+      }
+
+      footer {
+        margin-top: 2.5rem;
+        padding-top: 1.25rem;
+        border-top: 1px solid #d5b894;
+        font-size: 0.9rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1><img src="assets/sturdy.png" width="1280" height="640" alt="Sturdy. Pause, edit, and resume Elixir programs." /></h1>
+
+      <p>
+        Sturdy is a durable execution library for Elixir. A program that
+        uses Sturdy keeps its progress across crashes, restarts, and
+        deploys, so it can wait hours or days for a person, an external
+        job, or a timer.
+      </p>
+
+      <p>
+        Sturdy writes the program's external call outcomes, the signals it
+        receives, and the clock values it reads to a journal, kept in
+        persistent storage provided by your application. When a new worker
+        takes over, it runs the program from the top. Sturdy reuses recorded
+        outcomes for matching calls. For example, if a deploy interrupts a
+        program that is generating a report, the new worker reuses the data
+        the program already fetched. If a call's outcome hasn't been recorded, its
+        handler may receive it again.
+      </p>
+
+      <p>
+        If a bug causes a program to fail, you can fix the code and resume
+        the same run. You can also change the code while a run is waiting.
+        Before you commit the change, use the
+        <a href="https://github.com/mjrusso/sturdy#preview-and-apply-an-edit">edit API</a>
+        to preview it against the run's journal. Sturdy shows which outcomes
+        carry over, which calls are new, and whether the program would finish,
+        wait, or fail.
+      </p>
+
+      <h2>Getting started</h2>
+      <ul>
+        <li><a href="https://github.com/mjrusso/sturdy#quickstart">Fix and resume a failed run</a></li>
+        <li><a href="https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md">Edit and resume an approval run across BEAMs</a></li>
+        <li><a href="https://github.com/mjrusso/sturdy#integrate-sturdy">Integrate Sturdy into an application</a></li>
+        <li><a href="https://github.com/mjrusso/sturdy#run-a-program-in-a-kettlecorn-sandbox">Run untrusted programs in a Kettlecorn sandbox</a></li>
+      </ul>
+
+      <p>The source is on <a href="https://github.com/mjrusso/sturdy">GitHub</a>.</p>
+    </main>
+    <footer>
+      Copyright &copy; 2026 <a href="https://mjrusso.com">Michael Russo</a>.
+      Licensed under the
+      <a href="https://github.com/mjrusso/sturdy/blob/main/LICENSE">Apache License 2.0</a>.
+    </footer>
+  </body>
+</html>

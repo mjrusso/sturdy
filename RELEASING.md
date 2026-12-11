@@ -21,8 +21,9 @@ Run these commands in `nix develop` from the repository root.
    just docs package
    ```
 
-   Open `doc/readme.html` and review the Hex build's file list for `LICENSE`, `priv/guest/runtime.ex`, and
-   `test/support/store_contract.ex`.
+   Open `doc/readme.html` and check that the logo appears. Review the Hex
+   build's file list for `LICENSE`, `priv/guest/runtime.ex`,
+   `site/assets/sturdy.png`, and `test/support/store_contract.ex`.
 3. Commit and push the release changes, then push the matching Git tag.
    For version 0.1.0:
 
