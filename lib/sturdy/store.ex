@@ -1,0 +1,200 @@
+defmodule Sturdy.Store do
+  @moduledoc """
+  Stores a run's journal. Choose storage that retains the records across
+  the failures your application needs to recover from.
+
+  A store is `{module, config}`; every callback receives the config first.
+  Records are maps with string keys and JSON values, and a store keeps them
+  exactly as appended. Callback exceptions and exits are returned as
+  `{:error, diagnostic}`. Every reader must see the same order, which
+  determines which wait gets a signal and whether a signal or a timeout
+  record resolves a wait first.
+
+  ## Epochs and fencing
+
+  A worker writes with an epoch it gets from a claim. A later claim or edit
+  commit *fences* earlier epochs: the store then rejects their appends with
+  `{:error, :fenced}`, so only one worker writes at a time.
+
+  ## Edits
+
+  A store supports edits (`Sturdy.commit_edit/1`) when it implements the
+  optional `commit_edit/4` callback. Such a store also tracks a *program
+  selection generation*: the number of committed `edit` records before the
+  first `returned` record. `commit_edit/4` advances it, and `claim/3`
+  compares against it, so a worker cannot claim a run after an edit has
+  selected different code. Signals, results, and other journal writes leave
+  it unchanged. A store without `commit_edit/4` always has generation 0.
+  """
+
+  alias Sturdy.Callback
+  alias Sturdy.Journal
+
+  @type t :: {module(), term()}
+  @type journal_record :: %{required(String.t()) => term()}
+  @type epoch :: term()
+
+  @doc """
+  The run's records after `cursor`, oldest first, and the cursor to read
+  from next. A `nil` cursor reads from the first record. The cursor is the
+  store's own: a count of records, or a position in a stream.
+  """
+  @callback load(config :: term(), run_id :: term(), cursor :: term() | nil) ::
+              {:ok, [journal_record()], cursor :: term()} | {:error, term()}
+
+  @doc """
+  Appends `records`, in order, after everything already stored. Sturdy
+  writes `edit` records with `commit_edit/4` instead.
+
+    * **With an epoch** (a worker): serialize the epoch check and the write
+      with claims and edit commits. Fail if a claim or edit has fenced the
+      epoch. On success, return the epoch to append with next. A store may
+      advance the epoch to count its writes. Worker epochs are never `nil`.
+    * **With `nil`** (an outside writer): append independently of the
+      current claim and return `{:ok, nil}`.
+    * **Visibility:** after success, a load from an earlier cursor must see
+      the entire append. An interrupted append can leave a prefix of complete
+      records. A reader must never see a partial record or advance its cursor
+      past it.
+    * **Errors:** return `{:error, :fenced}` when the epoch is no longer
+      current, or `{:error, reason}` for a storage failure. A failure can
+      leave the commit status unknown. The worker then stops, and a later
+      worker reloads the journal before replaying. Outside writers should use
+      an idempotent operation or check the journal before retrying a write
+      whose commit status is unknown.
+  """
+  @callback append(config :: term(), run_id :: term(), [journal_record()], epoch() | nil) ::
+              {:ok, epoch() | nil} | {:error, term()}
+
+  @doc """
+  Takes over the run, fences earlier epochs, and returns a non-nil epoch.
+  Compare `generation` with the run's
+  [program selection generation](#module-edits) and advance the epoch in
+  one operation serialized with edits and other claims. On a mismatch,
+  return `{:error, :stale_selection}` and leave the current epoch intact.
+  For a restored journal, initialize the generation from its records before
+  accepting claims. A store without `c:commit_edit/4` can ignore
+  `generation`, which is then always 0.
+
+  Return `{:error, :claimed_elsewhere}` or `{:error, :fenced}` if another
+  worker won the claim. Other errors are reported as claim failures.
+  """
+  @callback claim(config :: term(), run_id :: term(), generation :: non_neg_integer()) ::
+              {:ok, epoch()} | {:error, term()}
+
+  @optional_callbacks commit_edit: 4
+
+  @doc """
+  Optional. Appends the `edit` record if the journal head equals `cursor`,
+  a cursor returned by `c:load/3`. Compare the cursor, append the record,
+  fence all earlier epochs, and advance the
+  [program selection generation](#module-edits) in one operation
+  serialized with every write and claim. On a mismatch, return
+  `{:error, :stale_preview}` and leave the journal and claim intact.
+  Storage errors can leave the commit status unknown, as with `c:append/4`.
+  """
+  @callback commit_edit(config :: term(), run_id :: term(), cursor :: term(), journal_record()) ::
+              :ok | {:error, term()}
+
+  @doc false
+  @spec commit_edit(t(), term(), term(), String.t()) :: :ok | {:error, term()}
+  def commit_edit({module, config} = store, run, cursor, program_version) do
+    unless Journal.valid_program_version?(program_version) do
+      raise ArgumentError, "the preview's program_version must be a nonempty string"
+    end
+
+    with :ok <- supports_edits(module),
+         :ok <- editable_snapshot(store, run, cursor, program_version) do
+      record = Journal.edit_record(program_version)
+
+      Callback.checked(
+        fn -> module.commit_edit(config, run, cursor, record) end,
+        &edit_result/1
+      )
+    end
+  end
+
+  defp edit_result(:ok), do: :ok
+  defp edit_result({:error, _reason} = error), do: error
+  defp edit_result(_result), do: {:error, :invalid_edit_result}
+
+  defp supports_edits(module) do
+    if Code.ensure_loaded?(module) and function_exported?(module, :commit_edit, 4),
+      do: :ok,
+      else: {:error, :unsupported}
+  end
+
+  defp editable_snapshot(store, run, cursor, program_version) do
+    case load(store, run, nil) do
+      {:ok, records, ^cursor} -> editable(records, program_version)
+      {:ok, _records, _cursor} -> {:error, :stale_preview}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp editable(records, program_version) do
+    case Journal.try_fold(Journal.new(), records) do
+      {:ok, %{returned: {:returned, _value}}} -> {:error, :already_returned}
+      {:ok, %{program_version: ^program_version}} -> {:error, :same_program_version}
+      {:ok, _journal} -> :ok
+      {:error, message} -> {:error, {:journal, message}}
+    end
+  end
+
+  @doc false
+  @spec load(t(), term(), term() | nil) :: {:ok, [journal_record()], term()} | {:error, term()}
+  def load({module, config}, run_id, cursor) do
+    Callback.checked(fn -> module.load(config, run_id, cursor) end, &load_result/1)
+  end
+
+  defp load_result({:ok, records, _cursor} = result) do
+    if entries?(records), do: result, else: {:error, :invalid_load_result}
+  end
+
+  defp load_result({:error, _reason} = error), do: error
+  defp load_result(_result), do: {:error, :invalid_load_result}
+
+  defp entries?([]), do: true
+  defp entries?([record | rest]) when is_map(record), do: entries?(rest)
+  defp entries?(_records), do: false
+
+  @doc false
+  @spec append(t(), term(), [journal_record()], epoch() | nil) ::
+          {:ok, epoch() | nil} | {:error, term()}
+  def append({module, config}, run, records, epoch) do
+    if Enum.any?(records, &match?(%{"type" => "edit"}, &1)) do
+      {:error, :edit_requires_commit}
+    else
+      Callback.checked(
+        fn -> module.append(config, run, records, epoch) end,
+        &append_result(&1, epoch)
+      )
+    end
+  end
+
+  defp append_result({:ok, nil}, nil), do: {:ok, nil}
+
+  defp append_result({:ok, next}, epoch) when not is_nil(epoch) and not is_nil(next),
+    do: {:ok, next}
+
+  defp append_result({:error, _reason} = error, _epoch), do: error
+  defp append_result(_result, _epoch), do: {:error, :invalid_append_result}
+
+  @doc false
+  @spec claim(t(), term(), non_neg_integer()) ::
+          {:ok, epoch()} | {:error, term()} | :stale_selection
+  def claim({module, config}, run, generation) do
+    Callback.checked(
+      fn -> module.claim(config, run, generation) end,
+      fn
+        {:error, :stale_selection} -> :stale_selection
+        result -> claim_result(result)
+      end
+    )
+  end
+
+  defp claim_result({:ok, nil}), do: {:error, :invalid_epoch}
+  defp claim_result({:ok, _epoch} = ok), do: ok
+  defp claim_result({:error, _reason} = error), do: error
+  defp claim_result(_result), do: {:error, :invalid_claim_result}
+end

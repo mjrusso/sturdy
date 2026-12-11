@@ -1,0 +1,25 @@
+# Changelog
+
+## Unreleased
+
+First release. Sturdy resumes an unfinished Elixir program by running it from
+the top and reusing recorded outcomes for matching calls.
+
+- Programs can request external work, wait for signals, read recorded time,
+  sleep, and run branches concurrently.
+- Hosts can send signals and record outcomes while a worker is stopped.
+  They can inspect the selected program version, recorded calls and
+  outcomes, and the program's return value.
+- Handlers can save external job IDs in the journal and recover them on
+  redispatch.
+- Hosts can preview replacement code against a run's journal and commit a
+  new version on stores that implement `commit_edit/4`. The preview reports
+  which calls blocked replay and includes the outcomes of calls it could
+  resolve.
+- Hosts can read a recorded call's absolute deadline with
+  `Sturdy.Call.deadline/1` when scheduling stopped workers.
+- Applications supply their own storage and handlers. Sturdy includes an
+  in-memory store, a store contract test, and a runtime for trusted code in
+  the host BEAM.
+- `Sturdy.Journal` documents the journal records, and `Sturdy.Key` documents
+  version 1 of the call-key format.

@@ -1,0 +1,450 @@
+# Sturdy
+
+Sturdy is a durable execution library for Elixir. A program that uses
+Sturdy keeps its progress across crashes, restarts, and deploys, so it can
+wait hours or days for a person, an external job, or a timer.
+
+Sturdy writes the program's external call outcomes, the signals it
+receives, and the clock values it reads to a journal, kept in persistent
+storage provided by your application. When a new worker takes over, it runs
+the program from the top. Sturdy reuses recorded outcomes for matching
+calls instead of repeating the work, and the rest of the program's code
+runs again. For example, if a deploy interrupts a program that is
+generating a report, the new worker reuses the data the program already
+fetched.
+
+If a bug causes a program to fail, you can fix the code and resume the same
+run. You can also change the code while a run is waiting. Sturdy lets you
+preview a change against the run's journal to see which outcomes the new
+code would reuse, which new calls it would reach, and where it would wait
+or finish.
+
+Write the program as an Elixir function that uses `Sturdy.Program`. Your
+application supplies handlers and decides when to start workers. If a
+call's outcome hasn't been recorded, Sturdy may dispatch it again. Use an
+idempotency key for calls with side effects so a repeated submission
+doesn't create duplicate work. A handler can also save a job ID with
+`Sturdy.put_data/2` and, when the call is dispatched again, look up that
+job instead of submitting a new one.
+
+The [quickstart](#quickstart) fixes a failed purchase run in one script.
+
+## Install
+
+Sturdy requires Elixir 1.20 or later. The API is experimental and may
+change before the first Hex release. Add it from GitHub with `ref:` set
+to the full commit SHA you reviewed:
+
+```elixir
+{:sturdy, github: "mjrusso/sturdy", ref: "<commit-sha>"}
+```
+
+## Quickstart
+
+The program gets a quote, waits for approval, then fails while formatting
+the result. You'll fix the code and finish the same run with the original
+quote and approval.
+
+Clone the repository. Save the Elixir blocks below in order as
+`quickstart.exs` in the repository root, then run `elixir quickstart.exs`
+there with Elixir 1.20 or later.
+
+### Define the program and handler
+
+`Purchase.run/1` is the program. It requests a price with
+`Sturdy.Program.call/3` and waits for an approval with
+`Sturdy.Program.next_signal/2`. The `Shop` handler runs in the host and
+answers the price request. It prints `Pricing notebook` each time it does
+that work.
+
+```elixir
+Mix.install([{:sturdy, path: File.cwd!()}])
+
+defmodule Purchase do
+  def run(item) do
+    {:ok, price} = Sturdy.Program.call("quote", %{"item" => item})
+    decision = Sturdy.Program.next_signal("approval")
+    item <> " at $" <> price <> ": " <> decision
+  end
+end
+
+defmodule Shop do
+  @behaviour Sturdy.Handler
+
+  @impl true
+  def dispatch(%Sturdy.Call{name: "quote"} = call, _config) do
+    IO.puts("Pricing #{call.args["item"]}")
+    {:ok, 12}
+  end
+end
+```
+
+### Start the worker and send approval
+
+The worker runs `Purchase.run/1` and writes to the journal in
+`Sturdy.Store.Memory`. When the worker reports that the program is waiting,
+the script sends an approval signal. The program then raises because
+`<>` expects a string and the price is an integer.
+
+```elixir
+next_event = fn worker ->
+  receive do
+    {:sturdy, ^worker, "purchase-1", event} -> event
+  after
+    5_000 -> :timeout
+  end
+end
+
+{:ok, memory} = Sturdy.Store.Memory.start_link()
+store = {Sturdy.Store.Memory, memory}
+
+options = [
+  run_id: "purchase-1",
+  store: store,
+  entry: {Purchase, :run},
+  input: "notebook",
+  handler: {Shop, nil},
+  program_version: "v1"
+]
+
+{:ok, worker} = Sturdy.Worker.start_link(options)
+monitor = Process.monitor(worker)
+{:waiting, _calls} = next_event.(worker)
+# Reuse this ID when retrying the send so the signal is applied only once.
+:ok = Sturdy.signal(store, "purchase-1", "approval", "approved", id: "purchase-1-approval")
+{:failed, {:raised, message}} = next_event.(worker)
+IO.puts(message)
+
+receive do
+  {:DOWN, ^monitor, :process, ^worker, :normal} -> :ok
+after
+  5_000 -> raise "the worker did not exit"
+end
+```
+
+The script waits for the worker to exit. The quote and approval are still
+in the in-memory store, ready for another worker to use.
+
+### Preview the fix and resume the run
+
+Keep the run ID, store, input, and handler. Change the entry function and
+give the replacement code a new version label. The fix gets a new module
+name, `FixedPurchase`, because both versions are loaded in the same BEAM.
+Check that the preview returns the expected outcome and reaches no new
+calls, then commit the edit and start a worker with the same options.
+
+```elixir
+defmodule FixedPurchase do
+  def run(item) do
+    {:ok, price} = Sturdy.Program.call("quote", %{"item" => item})
+    decision = Sturdy.Program.next_signal("approval")
+    "#{item} at $#{price}: #{decision}"
+  end
+end
+
+options = Keyword.merge(options, entry: {FixedPurchase, :run}, program_version: "v2")
+
+{:ok, preview} = Sturdy.preview_edit(options)
+{:returned, "notebook at $12: approved"} = preview.outcome
+[] = preview.new_calls
+IO.inspect(preview.outcome, label: "outcome")
+IO.inspect(preview.new_calls, label: "new_calls")
+:ok = Sturdy.commit_edit(preview)
+
+{:ok, replacement} = Sturdy.Worker.start_link(options)
+{:returned, result} = next_event.(replacement)
+IO.puts(result)
+```
+
+It prints:
+
+```text
+Pricing notebook
+** (ArgumentError) construction of binary failed: segment 3 of type 'binary': expected a binary but got: 12
+    quickstart.exs:7: Purchase.run/1
+    ...
+outcome: {:returned, "notebook at $12: approved"}
+new_calls: []
+notebook at $12: approved
+```
+
+`Pricing notebook` prints once. The new worker starts
+`FixedPurchase.run/1` from the top and uses the journal to answer both the
+quote request and the approval wait.
+
+## Concepts
+
+A **run** has a run ID, an input supplied by your application, and a
+**journal** stored in `Sturdy.Store`. The journal records which program
+version the run uses, along with its calls, signals, and outcomes.
+
+A **program version** is a label your application chooses, such as `"v1"`.
+Sturdy stores only the label. Your application maps each label to the code
+for that version, such as a module.
+
+A **call** is a request the program makes through `Sturdy.Program`:
+external work with `call/3`, a signal wait, a sleep, or a clock read. The
+journal records each call's **outcome**. Your application's **handler**
+does the work for `call/3`. A **signal** is a value your application sends
+to a run on a named topic, such as an approval. The program waits for
+signals with `Sturdy.Program.next_signal/2`.
+
+A **worker** starts the program and records what happens. Each pass
+through the program is an **attempt**. Running the program again against
+its journal is **replay**. One run can span several attempts and workers.
+
+A worker **claims** the run when it starts. A later claim or edit
+**fences** the earlier worker, and the store rejects its writes from then
+on. The earlier worker reports `:fenced` and stops when it sees the edit or
+has a write rejected.
+
+An **edit** selects a different program version for an unfinished run.
+You preview the edit against the journal, then commit it.
+
+## Write a program
+
+Write a function that takes one input and returns a value. A worker calls
+that function on each attempt. Use [`Sturdy.Program`][program-api] for work
+that must keep its outcome across attempts.
+
+| Function | What it does |
+| --- | --- |
+| `call/3` | Requests work by name and arguments. Returns `{:ok, value}`, `{:error, reason}`, or `:timeout`. |
+| `next_signal/2` | Waits for the next signal on a topic and returns its value or `:timeout`. |
+| `now/0` | Returns the time first recorded for this call, in milliseconds since the Unix epoch. |
+| `sleep/1` | Waits for the given number of milliseconds, measured from when the program first reached the call. |
+| `parallel_map/2` | Runs one branch per item concurrently and returns results in input order. |
+
+`call/3` and `next_signal/2` take a `timeout:` in milliseconds. The
+first outcome recorded in the journal wins. A signal can resolve a wait
+after its deadline if it reaches the journal before the timeout record.
+Work already dispatched to a handler may continue after a timeout.
+
+Use `now/0` for the clock and call a handler for I/O or random values.
+An unrecorded clock read or random value can make a replay take a
+different path. Sturdy doesn't check for these. Call arguments,
+outcomes, signals, and program return values use the journal payload
+format described in [`Sturdy.Program`][program-api]. For example,
+`%{status: :approved}` becomes `%{"status" => "approved"}`.
+
+Calls in `parallel_map/2` belong to the branch for that item. Pass
+`exclusive:` to `call/3` to reserve a named resource for one branch. A call
+on that resource from another item's branch raises `ArgumentError` instead
+of waiting.
+See [Keep call identities stable](#keep-call-identities-stable) before
+inserting or reordering items in an edit.
+
+## Integrate Sturdy
+
+### Configure the worker
+
+Pass `run_id:`, `entry: {module, function}`, `program_version:`, and
+`store: {module, config}` to [`Sturdy.Worker.start_link/1`][worker-api].
+Use `input:` for the argument to the program function.
+
+Implement [`Sturdy.Store`][store-api] to keep the journal across host
+restarts. Sturdy includes an in-memory store for tests. The
+default [runtime][runtime-api], `Sturdy.Runtime.Process`, runs trusted
+programs in the host BEAM.
+
+### Handle external calls
+
+Pass `handler: {module, config}` when the program uses `call/3`. The
+handler's `dispatch/2` callback receives a `Sturdy.Call` and the config.
+It runs in the worker process. Return an outcome if it's ready. For slow
+work, start the work in another process, return `:pending`, and record the
+outcome later with `Sturdy.complete/3`.
+
+Unfinished calls can be dispatched again. For services that deduplicate
+requests, build an idempotency key from `call.run_id` and `call.key`.
+Use `Sturdy.put_data/2` to save a job ID learned during dispatch so the
+handler can recover that job from `call.data` on redispatch. See the example
+in [`Sturdy.Handler`][handler-api] for both techniques and the optional
+`prepare/2` callback.
+
+### Send values and inspect the journal
+
+Use [`Sturdy`][host-api] to send signals, complete calls, or read the
+journal while a run's worker is running or stopped.
+
+- `signal/5` sends a value to a topic. A signal for an unfinished run is
+  buffered if no call is waiting on that topic. For sends you may retry,
+  supply a stable `id:` and reuse the same ID, topic, and value.
+- `complete/3` records the outcome of an external call. Pass the call
+  from the handler, a worker event, or the journal.
+- `journal/2` reads the selected program version, the return value if
+  present, and the recorded calls. Use `Sturdy.Journal.calls/1` for all
+  calls, `pending/1` for calls without outcomes, or `call/2` to look up
+  one key.
+
+### Handle worker events
+
+The worker's owner receives `{:sturdy, worker_pid, run_id, event}` messages.
+The owner defaults to the caller of `start_link/1`. Set `owner:` when
+starting a supervised worker.
+
+| Event | Meaning |
+| --- | --- |
+| `{:waiting, calls}` | Every unfinished branch is waiting for an outcome. The event lists the calls that blocked progress at that moment. |
+| `{:returned, value}` | The run has a recorded return value. |
+| `{:failed, reason}` | The worker encountered a failure. |
+| `:fenced` | A later claim or edit took over the run. |
+
+The worker exits after a return, a failure, or a fencing event. Monitor it
+and wait for `:DOWN` before starting a replacement on the same node. Use
+the waiting event to see what's blocking the current attempt.
+`Sturdy.Journal.pending/1` lists every call without an outcome, including
+calls from code before an edit that the current program no longer reaches.
+
+### Test a store adapter
+
+Add this to your application's `test_helper.exs`:
+
+```elixir
+Code.require_file("test/support/store_contract.ex", Mix.Project.deps_paths().sturdy)
+```
+
+Call `Sturdy.StoreContract.check(store, run_id)` with an empty journal. The
+check exercises edits when the store implements `commit_edit/4`.
+
+## Resume a run
+
+Save the run ID, input, and configuration needed to restore the handler
+and runtime before starting a worker. The first worker records its
+`program_version:` label in the journal, and an edit can select a different
+version. Keep the code for each version, and a way to find it from the
+label, as long as any unfinished run uses that version.
+
+To resume, read `journal.program_version` with
+`Sturdy.journal(store, run_id)`. Start a worker with the entry point and
+runtime for that version, the same run ID, and the saved input and
+configuration. If an edit changes the selection before the worker starts,
+it can report
+`{:failed, {:program_version_mismatch, supplied, selected}}`. Read the
+journal again before retrying.
+
+If the run already returned, the worker reports the stored result. Use a
+new run ID to run the program again from an empty journal.
+
+### Schedule stopped workers under a supervisor
+
+A run that waits for days doesn't need a running worker. Your application
+can stop the worker while the run waits and start a new one when an outcome
+arrives or a deadline passes. For example, an approval run with a 24-hour
+timeout:
+
+1. Start the worker with
+   `DynamicSupervisor.start_child(supervisor, {Sturdy.Worker, options})` and
+   set `owner:` to the host process that receives worker events.
+2. When `{:waiting, calls}` arrives, find the approval call and read its
+   deadline with `Sturdy.Call.deadline/1`. Persist a wake-up for that time,
+   then call `DynamicSupervisor.terminate_child(supervisor, worker)`.
+3. The waiting event describes the program when the worker sent it. If an
+   outcome arrives before the stop, the program continues, and the worker
+   can send `{:returned, value}` or `{:failed, reason}` before it exits.
+   Check for those events after the stop. If the run returned or failed,
+   clear the wake-up. Resume a failed run after fixing the cause, with an
+   edit if the program raised.
+4. On approval, persist a job that sends the signal with a stable `id:` and
+   then requests an immediate wake-up. If the host exits before the wake-up
+   is saved, the job can run again. It reuses the same `id:`, so the signal
+   is applied only once.
+5. Handle stops and wake-ups for each run one at a time, so a wake-up never
+   starts a worker while the previous worker for that run is still
+   stopping. On a wake-up, read the selected version from the journal and
+   start a worker only if the run is unfinished and has no worker.
+
+## Preview and apply an edit
+
+Editing requires a store that implements `commit_edit/4`.
+
+1. **Stop the worker if it's still running.** Wait for it to exit before
+   starting a replacement. You can edit a run that's waiting or one that
+   failed.
+2. **Preview the replacement.** Give the replacement code an immutable
+   `program_version:` label. Pass the options you plan to use for the new
+   worker to `Sturdy.preview_edit/1`. Sturdy runs the replacement against a
+   journal snapshot, skips handler dispatch, and stops each branch at its
+   first unresolved call. Direct I/O in a Process runtime program can
+   still have side effects during the preview.
+3. **Review the result.** Check `preview.outcome` for a return, failure, or
+   `{:waiting, calls}`. Use `reused` and `new_calls` to see which outcomes
+   carried over and which requests are new. The preview uses outcomes and
+   signals from the snapshot. A live worker can go further when a new
+   outcome arrives or it records a timeout. See [`Sturdy.Preview`][preview-api].
+4. **Commit the preview.** `Sturdy.commit_edit/1` doesn't check the
+   preview's outcome, so review it before you pass the preview in. The
+   store checks the journal cursor, selects the new version, and fences
+   earlier worker claims in one operation. If the journal has advanced
+   since the preview, the commit returns `{:error, :stale_preview}`. Run
+   and review a fresh preview before retrying.
+5. **Resume the run.** Start a worker with the code, input, and runtime
+   settings you previewed. If a later edit selected a different version,
+   resume with the version in the journal.
+
+### Keep call identities stable
+
+Sturdy matches calls by branch, name and arguments, occurrence, and any
+earlier [dependency IDs][handler-api]. See [`Sturdy.Key`][key-api] for
+the exact format.
+
+Suppose a program calls
+`Sturdy.Program.call("send_reminder", %{"email" => email})` and records its
+outcome. If an edit inserts the identical call before it, the inserted call
+takes the recorded outcome and the original call can send another reminder.
+To preserve the original outcome in an existing run, keep the original
+arguments and add `"reminder_id" => "day-14"` only to the new call. When
+designing a new program, give both calls stable IDs from the start, such
+as `"day-7"` and `"day-14"`.
+
+`parallel_map/2` identifies branches by item position. Inserting or
+reordering items can change call keys and cause work to run again, even
+when the arguments stay the same. Review `reused` and `new_calls` before
+committing an edit that changes the order.
+
+### What carries over after an edit
+
+- **Signals.** Matching waits keep their recorded outcomes. A pending wait
+  from the old code is suspended until the replacement reaches it.
+  Signals that arrive in the meantime can answer an active wait or stay
+  buffered. A new wait appears in `new_calls` even if a buffered signal lets
+  the preview continue.
+- **Deadlines and reservations.** A matching call keeps its original
+  deadline. Changing its `exclusive:` option makes the preview report
+  `{:raised, message}`.
+
+See [`Sturdy.Journal`][journal-api] for the record format.
+
+## Development
+
+The Nix development shell supplies Elixir 1.20, Erlang/OTP 29, and `just`.
+Run these commands from the repository root:
+
+```sh
+nix develop
+just bootstrap deps
+just precommit
+```
+
+`just precommit` runs `credo-diff`, which compares against `HEAD` by default.
+Set `STURDY_BASE` to a branch or commit to include committed changes.
+
+Run `just docs` to generate the API reference and `just package` to build the
+Hex archive locally. See the
+[release steps](https://github.com/mjrusso/sturdy/blob/main/RELEASING.md).
+
+## License
+
+Sturdy is licensed under the [Apache License 2.0](LICENSE).
+
+Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
+
+[program-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/program.ex
+[host-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy.ex
+[store-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/store.ex
+[handler-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/handler.ex
+[runtime-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/runtime.ex
+[worker-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/worker.ex
+[preview-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/preview.ex
+[journal-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/journal.ex
+[key-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/key.ex

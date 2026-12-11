@@ -1,0 +1,303 @@
+defmodule Sturdy.JournalTest do
+  use ExUnit.Case, async: true
+
+  alias Sturdy.Journal
+  alias Sturdy.JournalRecords, as: Records
+
+  defp wait(key, topic \\ "approval"),
+    do: Records.call(key, "sturdy.next_signal", %{"topic" => topic})
+
+  defp signal(value, topic \\ "approval"),
+    do: %{"type" => "signal", "topic" => topic, "value" => value}
+
+  defp timeout(key), do: %{"type" => "timeout", "key" => key}
+
+  defp outcomes(records, keys) do
+    journal = Journal.fold(Journal.new(), records)
+    for key <- keys, do: journal |> Journal.outcome(key) |> then(&(&1 && elem(&1, 0)))
+  end
+
+  test "the first return fixes the outcome and untaken signals across incremental reads" do
+    journal =
+      Journal.fold(Journal.new(), [
+        signal("before"),
+        %{"type" => "returned", "value" => "first", "unused_calls" => ["old-call"]}
+      ])
+
+    journal =
+      Journal.fold(journal, [
+        wait("later-wait"),
+        signal("after"),
+        %{"type" => "returned", "value" => "second", "unused_calls" => []}
+      ])
+
+    assert journal.returned == {:returned, "first"}
+    assert journal.unused_calls == ["old-call"]
+    assert Journal.untaken_signals(journal) == [%{"position" => 0, "topic" => "approval"}]
+    assert journal.count == 5
+  end
+
+  test "calls read from the journal carry their outcomes, apart from incoming dependency IDs" do
+    journal =
+      Journal.fold(Journal.new(), [
+        Records.call("done", "prompt", %{}, %{"deps" => ["earlier"]}),
+        Records.call("open", "prompt", %{}, %{"position" => 1}),
+        Journal.result_record("done", {:ok, "reply"}, ["turn"])
+      ])
+
+    assert [done, open] = Journal.calls(journal)
+    assert {done.outcome, done.outcome_deps, done.deps} == {{:ok, "reply"}, ["turn"], ["earlier"]}
+    assert {open.outcome, open.outcome_deps} == {nil, []}
+    assert Journal.call(journal, "done") == done
+    assert Journal.pending(journal) == [open]
+  end
+
+  test "projected calls apply wait and reservation effects without entering stored calls" do
+    stored = Records.call("stored", "prompt", %{})
+    journal = Journal.fold(Journal.new(), [stored, signal("approved")])
+    branch = [[0, 0]]
+
+    fields =
+      wait("projected")
+      |> Map.merge(%{"branch" => branch, "exclusive" => "approval"})
+      |> Map.drop(["type", "at"])
+
+    projected = Journal.project_call(journal, fields)
+    assert projected.calls == %{"stored" => stored}
+    assert Journal.outcome(projected, "projected") == {{:ok, "approved"}, []}
+    assert Journal.untaken_signals(projected) == []
+    assert Journal.owner(projected, "approval", [[0, 1]]) == branch
+  end
+
+  test "an internal queue error propagates out of journal validation" do
+    journal = %{Journal.new() | signals: %{"approval" => :invalid_queue}}
+
+    assert_raise ArgumentError, fn ->
+      Journal.try_fold(journal, [wait("w")])
+    end
+  end
+
+  describe "a wait" do
+    test "takes a signal sent before it began" do
+      assert outcomes([signal("yes"), wait("w")], ["w"]) == [{:ok, "yes"}]
+    end
+
+    test "takes a signal appended before its timeout record, and not one after it" do
+      assert outcomes([wait("w"), signal("yes"), timeout("w")], ["w"]) == [{:ok, "yes"}]
+      assert outcomes([wait("w"), timeout("w"), signal("yes")], ["w"]) == [:timeout]
+    end
+
+    test "leaves a signal that came after its timeout for the next wait" do
+      records = [wait("w1"), timeout("w1"), signal("yes"), wait("w2")]
+      assert outcomes(records, ["w1", "w2"]) == [:timeout, {:ok, "yes"}]
+    end
+
+    test "leaves a signal sent after a direct answer for the next wait" do
+      answer = %{"type" => "result", "key" => "w1", "ok" => "answered", "deps" => []}
+      records = [wait("w1"), answer, signal("next"), wait("w2")]
+
+      assert outcomes(records, ["w1", "w2"]) == [{:ok, "answered"}, {:ok, "next"}]
+    end
+
+    test "gets signals in the order the waits' call records were written" do
+      records = [wait("w1"), wait("w2"), signal("first"), signal("second")]
+      assert outcomes(records, ["w1", "w2"]) == [{:ok, "first"}, {:ok, "second"}]
+    end
+
+    test "takes only signals on its own topic" do
+      records = [wait("w"), signal("other", "elsewhere"), signal("mine")]
+      assert outcomes(records, ["w"]) == [{:ok, "mine"}]
+    end
+
+    test "a delivered signal ID stays claimed across edits and incremental reads" do
+      first = Map.put(signal("first"), "id", "request")
+      journal = Journal.fold(Journal.new(), [wait("first"), first])
+
+      journal =
+        Journal.fold(journal, [
+          %{"type" => "edit", "program_version" => "v2"},
+          wait("second"),
+          first,
+          %{first | "topic" => "elsewhere", "value" => "changed"},
+          %{"type" => "signal", "id" => "request"},
+          signal("next"),
+          signal("next"),
+          wait("third")
+        ])
+
+      assert Journal.outcome(journal, "first") == {{:ok, "first"}, []}
+      assert Journal.outcome(journal, "second") == {{:ok, "next"}, []}
+      assert Journal.outcome(journal, "third") == {{:ok, "next"}, []}
+      assert Journal.untaken_signals(journal) == []
+    end
+  end
+
+  describe "an edit" do
+    test "suspends a queued wait: it takes no signal, and its timeout doesn't end it" do
+      records = [
+        wait("w"),
+        %{"type" => "edit", "program_version" => "v2"},
+        signal("yes"),
+        timeout("w")
+      ]
+
+      assert outcomes(records, ["w"]) == [nil]
+    end
+
+    test "resumed, the wait takes the oldest untaken signal, or times out as usual" do
+      resumed = %{"type" => "wait_resumed", "key" => "w"}
+
+      assert outcomes(
+               [
+                 wait("w"),
+                 %{"type" => "edit", "program_version" => "v2"},
+                 signal("yes"),
+                 resumed
+               ],
+               ["w"]
+             ) == [
+               {:ok, "yes"}
+             ]
+
+      assert outcomes(
+               [wait("w"), %{"type" => "edit", "program_version" => "v2"}, resumed, timeout("w")],
+               ["w"]
+             ) == [
+               :timeout
+             ]
+    end
+
+    test "keeps a signal the stream assigned before it" do
+      assert outcomes(
+               [wait("w"), signal("yes"), %{"type" => "edit", "program_version" => "v2"}],
+               ["w"]
+             ) == [{:ok, "yes"}]
+    end
+
+    test "a resume recorded after a direct answer leaves the next signal available" do
+      answer = %{"type" => "result", "key" => "w1", "ok" => "answered", "deps" => []}
+      resumed = %{"type" => "wait_resumed", "key" => "w1"}
+
+      records = [
+        wait("w1"),
+        %{"type" => "edit", "program_version" => "v2"},
+        answer,
+        resumed,
+        signal("next"),
+        wait("w2")
+      ]
+
+      assert outcomes(records, ["w1", "w2"]) == [{:ok, "answered"}, {:ok, "next"}]
+    end
+  end
+
+  test "incomplete records fail current-format validation" do
+    call = Records.call("c", "prompt", %{})
+
+    for field <- ~w(name args branch position deps at timeout exclusive) do
+      assert {:error, message} = Journal.try_fold(Journal.new(), [Map.delete(call, field)])
+      assert message == ~s(call record for call "c" has invalid #{field})
+    end
+
+    records = [
+      %{"type" => "result", "key" => "c", "ok" => "done"},
+      %{"type" => "returned", "value" => "done"},
+      %{"type" => "edit"}
+    ]
+
+    for record <- records do
+      assert {:error, _message} = Journal.try_fold(Journal.new(), [record])
+    end
+  end
+
+  test "a call's first result or timeout is its outcome" do
+    call = Records.call("c", "prompt", %{})
+    result = %{"type" => "result", "key" => "c", "ok" => "answer", "deps" => ["t1"]}
+
+    assert Journal.fold(Journal.new(), [call, result, timeout("c")]) |> Journal.outcome("c") ==
+             {{:ok, "answer"}, ["t1"]}
+
+    assert Journal.fold(Journal.new(), [call, timeout("c"), result]) |> Journal.outcome("c") ==
+             {:timeout, []}
+  end
+
+  test "incremental folding reports newly decided keys once in journal order" do
+    first = wait("first")
+    second = wait("second")
+    journal = Journal.fold(Journal.new(), [first, second])
+
+    assert {:ok, journal, ["first", "second"]} =
+             Journal.try_fold_decisions(journal, [
+               signal("one"),
+               timeout("first"),
+               timeout("second"),
+               signal("still buffered")
+             ])
+
+    assert {:ok, _, ["third"]} = Journal.try_fold_decisions(journal, [wait("third")])
+  end
+
+  test "records that cannot take effect do not invalidate an earlier decision" do
+    call = Records.call("c", "prompt", %{})
+    result = %{"type" => "result", "key" => "c", "ok" => "first", "deps" => ["turn"]}
+    prior = Journal.fold(Journal.new(), [call, result])
+
+    assert {:ok, journal} =
+             Journal.try_fold(prior, [
+               Map.put(call, "timeout", 5),
+               %{result | "deps" => [42]},
+               %{"type" => "data", "key" => "missing", "data" => []},
+               %{"type" => "returned", "value" => "finished", "unused_calls" => []}
+             ])
+
+    assert journal.count == 6
+    assert journal.returned == {:returned, "finished"}
+    assert Journal.outcome(journal, "c") == {{:ok, "first"}, ["turn"]}
+    assert Journal.call(journal, "c") == Journal.call(prior, "c")
+  end
+
+  test "a data field keeps the first value recorded for it" do
+    call = Records.call("c", "prompt", %{}, %{"data" => %{"key" => "from prepare"}})
+    data = &%{"type" => "data", "key" => "c", "data" => &1}
+
+    journal =
+      Journal.fold(Journal.new("run", :store), [
+        call,
+        data.(%{"job" => "job-1", "key" => "replaced"}),
+        data.(%{"job" => "job-0", "status" => "sent"})
+      ])
+
+    assert %Sturdy.Call{data: saved, store: :store, run_id: "run"} = Journal.call(journal, "c")
+    assert saved == %{"key" => "from prepare", "job" => "job-1", "status" => "sent"}
+  end
+
+  describe "owner/3" do
+    defp holding(branches) do
+      records =
+        for {branch, n} <- Enum.with_index(branches),
+            do:
+              Records.call("k#{n}", "prompt", %{}, %{"branch" => branch, "exclusive" => "agent:a"})
+
+      Journal.fold(Journal.new(), records)
+    end
+
+    test "a sibling of the branch that recorded first may not use the resource" do
+      journal = holding([[[0, 1]], [[0, 0]]])
+      assert Journal.owner(journal, "agent:a", [[0, 0]]) == [[0, 1]]
+      assert Journal.owner(journal, "agent:a", [[0, 1]]) == nil
+    end
+
+    test "the parent, and a later parallel_map's branches, may use it" do
+      journal = holding([[[0, 1]]])
+      assert Journal.owner(journal, "agent:a", []) == nil
+      assert Journal.owner(journal, "agent:a", [[1, 0]]) == nil
+    end
+
+    test "a branch nested in a sibling's subtree conflicts at the level they split" do
+      journal = holding([[[0, 0], [0, 1]]])
+      assert Journal.owner(journal, "agent:a", [[0, 0], [0, 0]]) == [[0, 0], [0, 1]]
+      assert Journal.owner(journal, "agent:a", [[0, 1]]) == [[0, 0], [0, 1]]
+      assert Journal.owner(journal, "agent:a", [[0, 0], [0, 1], [0, 0]]) == nil
+    end
+  end
+end

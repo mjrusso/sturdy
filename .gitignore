@@ -1,0 +1,12 @@
+/_build/
+/cover/
+/deps/
+/doc/
+/tmp/
+/.direnv/
+/.envrc
+.nix-mix/
+.nix-hex/
+erl_crash.dump
+*.ez
+sturdy-*.tar

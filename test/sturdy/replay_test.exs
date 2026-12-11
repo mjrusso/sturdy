@@ -1,0 +1,178 @@
+defmodule Sturdy.ReplayTest do
+  use ExUnit.Case, async: true
+
+  alias Sturdy.{Journal, Store, Worker}
+  alias Sturdy.Runtime.Process, as: Local
+  alias Sturdy.Store.Memory
+
+  @journal Path.expand("../fixtures/journals/parallel_review.jsonl", __DIR__)
+
+  setup do
+    {:ok, memory} = Memory.start_link()
+    records = @journal |> File.stream!() |> Enum.map(&JSON.decode!/1)
+    %{store: {Memory, memory}, records: records}
+  end
+
+  test "malformed requests and invalid branch operations return explicit errors" do
+    journal = Journal.new()
+    branches = Sturdy.Branches.new()
+
+    assert {:error, "invalid runtime request"} =
+             Sturdy.Replay.plan(journal, branches, {:fork, [], 0})
+
+    assert {:error, "invalid runtime request"} =
+             Sturdy.Replay.plan(journal, branches, {:call, [[0, -1]], "prompt", %{}, []})
+
+    assert {:error, "unknown branch [[0, 0]]"} =
+             Sturdy.Replay.plan(journal, branches, {:call, [[0, 0]], "prompt", %{}, []})
+
+    assert {:error, "the root branch cannot report done"} =
+             Sturdy.Replay.plan(journal, branches, {:done, []})
+  end
+
+  test "a saved journal shows which calls a proposed edit reuses or starts", ctx do
+    {:ok, nil} = Store.append(ctx.store, "review", ctx.records, nil)
+
+    assert {:ok, unchanged} = preview(ctx.store, "Review: ", :infinity)
+
+    assert Enum.map(unchanged.reused, & &1.args["agent"]) ==
+             ["coder", "first_reviewer", "second_reviewer"]
+
+    assert unchanged.new_calls == []
+
+    assert [%{args: %{"topic" => "approval"}, timeout: 300_000} = wait] =
+             unchanged.pending
+
+    assert unchanged.outcome == {:waiting, [wait]}
+
+    assert {:ok, edited} = preview(ctx.store, "Review strictly: ", :infinity)
+    assert [%{args: %{"agent" => "coder"}}] = edited.reused
+    assert edited.outcome == {:waiting, edited.new_calls}
+
+    assert Enum.map(edited.new_calls, & &1.args["agent"]) ==
+             ["first_reviewer", "second_reviewer"]
+
+    assert edited.pending == []
+    assert Enum.any?(edited.not_reached, &(&1.kind == :next_signal))
+  end
+
+  test "a child call without branch metadata is rejected by both startup paths", ctx do
+    records =
+      Enum.map(ctx.records, fn
+        %{"branch" => [_ | _]} = child -> Map.delete(child, "branch")
+        record -> record
+      end)
+
+    {:ok, nil} = Store.append(ctx.store, "review", records, nil)
+
+    assert {:error, {:journal, message}} = preview(ctx.store, "Review: ", :infinity)
+    assert message =~ "invalid branch"
+
+    {:ok, _worker} =
+      Worker.start_link(
+        program_version: "v1",
+        store: ctx.store,
+        run_id: "review",
+        runtime: {Local, []},
+        entry: {__MODULE__, :review},
+        input: {"Review: ", :infinity}
+      )
+
+    assert_receive {:sturdy, _, "review", {:failed, {:journal, ^message}}}
+  end
+
+  test "outcomes use the requesting child and preview retains stored metadata", ctx do
+    records =
+      Enum.map(ctx.records, fn
+        %{"type" => "call", "args" => %{"agent" => "first_reviewer"}} = child ->
+          %{child | "branch" => []}
+
+        record ->
+          record
+      end)
+
+    {:ok, nil} = Store.append(ctx.store, "review", records, nil)
+
+    assert {:ok, %{outcome: {:waiting, [_]}, reused: reused, new_calls: []}} =
+             preview(ctx.store, "Review: ", :infinity)
+
+    assert Enum.any?(
+             reused,
+             &match?(%{branch: [], args: %{"agent" => "first_reviewer"}}, &1)
+           )
+
+    :ok = Sturdy.signal(ctx.store, "review", "approval", "approved")
+
+    {:ok, _worker} =
+      Worker.start_link(
+        program_version: "v1",
+        store: ctx.store,
+        run_id: "review",
+        runtime: {Local, []},
+        entry: {__MODULE__, :review},
+        input: {"Review: ", :infinity}
+      )
+
+    assert_receive {:sturdy, _, "review", {:returned, "approved"}}
+  end
+
+  test "a resumed wait uses its recorded deadline when the edit removes the timeout", ctx do
+    records =
+      Enum.map(ctx.records, fn
+        %{"name" => "sturdy.next_signal"} = wait -> %{wait | "at" => 0}
+        record -> record
+      end)
+
+    {:ok, nil} = Store.append(ctx.store, "review", records, nil)
+    {:ok, _records, cursor} = Store.load(ctx.store, "review", nil)
+    :ok = Store.commit_edit(ctx.store, "review", cursor, "v2")
+
+    {:ok, _worker} =
+      Worker.start_link(
+        store: ctx.store,
+        run_id: "review",
+        runtime: {Local, []},
+        entry: {__MODULE__, :review},
+        program_version: "v2",
+        input: {"Review: ", :infinity}
+      )
+
+    assert_receive {:sturdy, _, "review", {:returned, "timeout"}}
+    assert {:ok, replayed, _cursor} = Store.load(ctx.store, "review", nil)
+
+    [wait] =
+      for %{"type" => "call", "name" => "sturdy.next_signal"} = record <- replayed, do: record
+
+    assert wait["timeout"] == 300_000
+    assert %{"type" => "timeout", "key" => wait["key"]} in replayed
+    assert {:ok, journal} = Sturdy.journal(ctx.store, "review")
+    assert Sturdy.Call.deadline(Journal.call(journal, wait["key"])) == 300_000
+  end
+
+  def review({review_prefix, timeout}) do
+    work = prompt("coder", "Implement: retries")
+
+    Sturdy.Program.parallel_map(["first_reviewer", "second_reviewer"], fn agent ->
+      prompt(agent, review_prefix <> work)
+    end)
+
+    Sturdy.Program.next_signal("approval", timeout: timeout)
+  end
+
+  defp prompt(agent, message) do
+    args = %{"agent" => agent, "message" => message}
+    {:ok, %{"reply" => reply}} = Sturdy.Program.call("prompt", args, exclusive: "agent:" <> agent)
+    reply
+  end
+
+  defp preview(store, review_prefix, timeout) do
+    Sturdy.preview_edit(
+      program_version: "v2",
+      store: store,
+      run_id: "review",
+      runtime: {Local, []},
+      entry: {__MODULE__, :review},
+      input: {review_prefix, timeout}
+    )
+  end
+end

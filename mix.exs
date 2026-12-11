@@ -1,0 +1,73 @@
+defmodule Sturdy.MixProject do
+  use Mix.Project
+
+  @version "0.1.0"
+  @source_url "https://github.com/mjrusso/sturdy"
+
+  def project do
+    [
+      app: :sturdy,
+      version: @version,
+      elixir: "~> 1.20",
+      elixirc_paths: elixirc_paths(Mix.env()),
+      start_permanent: Mix.env() == :prod,
+      deps: deps(),
+      description: "Durable Elixir programs with journal replay and edit previews.",
+      package: package(),
+      docs: docs(),
+      name: "Sturdy",
+      source_url: @source_url
+    ]
+  end
+
+  defp elixirc_paths(:test), do: ["lib", "test/support"]
+  defp elixirc_paths(_env), do: ["lib"]
+
+  def application do
+    [
+      mod: {Sturdy.Application, []},
+      extra_applications: [:logger, :crypto]
+    ]
+  end
+
+  defp package do
+    [
+      licenses: ["Apache-2.0"],
+      links: %{"GitHub" => @source_url},
+      files: ~w(lib mix.exs .formatter.exs README.md CHANGELOG.md LICENSE
+           test/support/store_contract.ex)
+    ]
+  end
+
+  defp docs do
+    [
+      main: "readme",
+      extras: ["README.md", "CHANGELOG.md", "LICENSE"],
+      source_ref: "main",
+      groups_for_modules: [
+        Programs: [Sturdy.Program],
+        Hosts: [Sturdy, Sturdy.Worker, Sturdy.Call, Sturdy.Journal, Sturdy.Preview],
+        Adapters: [
+          Sturdy.Store,
+          Sturdy.Store.Memory,
+          Sturdy.Handler,
+          Sturdy.Runtime,
+          Sturdy.Runtime.Process,
+          Sturdy.Runtime.Program
+        ],
+        "Data formats": [Sturdy.Key]
+      ]
+    ]
+  end
+
+  defp deps do
+    [
+      {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
+      {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
+      {:ex_dna, "~> 1.5", only: [:dev, :test], runtime: false},
+      {:ex_slop, "~> 0.4", only: [:dev, :test], runtime: false},
+      {:reach, "~> 2.8", only: [:dev, :test], runtime: false},
+      {:ex_doc, "~> 0.40", only: :dev, runtime: false}
+    ]
+  end
+end

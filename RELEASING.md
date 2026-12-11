@@ -1,0 +1,36 @@
+# Releasing Sturdy
+
+Run these commands in `nix develop` from the repository root.
+
+1. Set `@version` in `mix.exs` and move the entries under **Unreleased** into a
+   versioned section in [CHANGELOG.md](CHANGELOG.md). Set ExDoc's
+   `:source_ref` in `mix.exs` to `"v#{@version}"` for source links.
+   For the first release, change the
+   README's **Install** section to the Hex dependency, update the
+   quickstart's setup steps, and add links to Hex and HexDocs. Point
+   the README's API links to the release version on HexDocs. On subsequent
+   releases, update the installation instructions and API links to match
+   the release version.
+2. Build and verify the release locally.
+
+   ```sh
+   just bootstrap deps
+   just precommit
+   just docs package
+   ```
+
+   Open `doc/index.html` and review the Hex build's file list. It should
+   include `LICENSE` and `test/support/store_contract.ex`.
+3. Commit and push the release changes, then push the matching Git tag.
+   For version 0.1.0:
+
+   ```sh
+   git tag -a v0.1.0 -m "Sturdy 0.1.0"
+   git push origin v0.1.0
+   ```
+4. Sign in with `mix hex.user auth` if needed. Use `mix hex.publish --dry-run`
+   to build and check the package locally, then publish the package and its
+   docs with `mix hex.publish`.
+   See the [Hex publishing guide](https://hex.pm/docs/publish).
+5. Verify the release from a separate Mix project. Check the package page on
+   Hex and the API reference and source links on HexDocs.
