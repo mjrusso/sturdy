@@ -1,0 +1,75 @@
+name: Sturdy
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sturdy-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      STURDY_BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@91f6a0f59e94dfb2cfed0f4000f36a68ead1d20c # v31.11.4
+        with:
+          github_access_token: ${{ github.token }}
+      - run: nix develop -c just bootstrap deps precommit
+      - if: github.event_name != 'pull_request'
+        run: nix develop -c just credo
+      - run: nix develop -c just docs package
+      - name: Run the README quickstart
+        run: |
+          awk '/^## /{q=($0=="## Quickstart")} q&&/^```elixir/{f=1;next} /^```/{f=0} f' \
+            README.md > "$RUNNER_TEMP/quickstart.exs"
+          nix develop -c elixir "$RUNNER_TEMP/quickstart.exs"
+      - run: nix develop -c mix kettlecorn.install
+      - run: nix develop -c just test-kettlecorn
+      - run: >-
+          nix develop -c bash -e -c
+          'cd examples/approval && mix deps.get && mix test && mix run approval.exs check'
+      - name: Resume original and edited approval runs across BEAMs
+        run: |
+          nix develop -c bash -euo pipefail <<'BASH'
+          cd examples/approval
+          data_root=$(mktemp -d)
+          trap 'rm -rf -- "$data_root"' EXIT
+          for version in v1 v2; do
+            data="$data_root/$version"
+            generated=$(mix run approval.exs start "$data" | tee /dev/stderr | sed -n 's/^Generated quote: //p')
+            if [[ "$version" == v2 ]]; then
+              mix run approval.exs edit "$data"
+            fi
+            resumed=$(mix run approval.exs approve "$data" | tee /dev/stderr)
+            [[ "$resumed" != *"Generated quote: "* ]]
+            returned=$(sed -n 's/^Returned: //p' <<< "$resumed")
+            elixir -e '
+              [generated, returned, version] = System.argv()
+              %{"id" => id, "requested_at" => time} = JSON.decode!(generated)
+
+              %{
+                "decision" => "approved",
+                "quote" => %{"id" => ^id, "requested_at" => ^time}
+              } = result = JSON.decode!(returned)
+
+              case {version, Map.fetch(result, "program_version")} do
+                {"v1", :error} -> :ok
+                {"v2", {:ok, "v2"}} -> :ok
+              end
+            ' -- "$generated" "$returned" "$version"
+          done
+          BASH

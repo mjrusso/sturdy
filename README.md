@@ -504,6 +504,7 @@ just precommit
 
 `just precommit` runs `credo-diff`, which compares against `HEAD` by default.
 Set `STURDY_BASE` to a branch or commit to include committed changes.
+On pull requests, CI sets it to the base commit SHA.
 
 To run the Kettlecorn integration tests:
 

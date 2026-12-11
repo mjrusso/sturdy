@@ -30,7 +30,7 @@ Run these commands in `nix develop` from the repository root.
    git tag -a v0.1.0 -m "Sturdy 0.1.0"
    git push origin v0.1.0
    ```
-4. Sign in with `mix hex.user auth` if
+4. Wait for the tag's checks to pass. Sign in with `mix hex.user auth` if
    needed. Use `mix hex.publish --dry-run` to build and check the package
    locally, then publish the package and its docs with `mix hex.publish`.
    See the [Hex publishing guide](https://hex.pm/docs/publish).
