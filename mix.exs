@@ -15,7 +15,7 @@ defmodule Sturdy.MixProject do
       deps: deps(),
       description: "Durable Elixir programs with journal replay and edit previews.",
       package: package(),
-      docs: docs(),
+      docs: &docs/0,
       name: "Sturdy",
       source_url: @source_url,
       homepage_url: @homepage_url
@@ -37,15 +37,27 @@ defmodule Sturdy.MixProject do
       licenses: ["Apache-2.0"],
       links: %{"GitHub" => @source_url, "Website" => @homepage_url},
       files: ~w(lib priv mix.exs .formatter.exs README.md CHANGELOG.md LICENSE
-           site/assets/sturdy.png test/support/store_contract.ex)
+           test/support/store_contract.ex)
     ]
   end
 
   defp docs do
+    readme_path = Path.join(Mix.Project.build_path(), "docs/README.md")
+    banner = ~r{\A!\[[^\n]*\]\(site/assets/sturdy\.png\)}
+    readme = File.read!("README.md")
+
+    unless readme =~ banner do
+      Mix.raise(
+        "README.md must start with the Sturdy banner. Update docs/0 in mix.exs if the banner changes."
+      )
+    end
+
+    File.mkdir_p!(Path.dirname(readme_path))
+    File.write!(readme_path, String.replace(readme, banner, ""))
+
     [
       main: "readme",
-      extras: ["README.md", "CHANGELOG.md", "LICENSE"],
-      assets: %{"site/assets" => "site/assets"},
+      extras: [{readme_path, [source: "README.md"]}, "CHANGELOG.md", "LICENSE"],
       source_ref: "main",
       groups_for_modules: [
         Programs: [Sturdy.Program],
