@@ -11,7 +11,8 @@ defmodule Sturdy.Check do
   operations such as reading the clock, making references, or accessing
   processes, ports, or the process dictionary.
 
-  The check also flags dynamic `apply` and direct message sends and receives.
+  The check flags dynamic `apply` and `x.field`, which can call a function
+  when `x` is a module. It also flags direct message sends and receives.
   Use `Sturdy.Program.parallel_map/2` for concurrent durable calls.
 
   Run untrusted source inside the Kettlecorn sandbox.
@@ -196,12 +197,31 @@ defmodule Sturdy.Check do
   defp calls(%{module: module} = report, own, allowed) do
     for call <- report.imports ++ report.funs,
         not allowed?(call, own, allowed) do
-      refusal(
-        module,
-        call.lines,
-        "calls #{display(call.module)}.#{call.function}/#{call.arity}, " <> why(call)
-      )
+      refusal(module, call.lines, call_reason(call))
     end
+  end
+
+  defp call_reason(%{module: "elixir_erl_pass", function: "no_parens_remote", arity: 2}) do
+    "uses `x.field`, which can call a function when `x` is a module. " <>
+      "Match on the map or use `Map.fetch!/2` to read a field"
+  end
+
+  defp call_reason(%{module: module, function: name, arity: arity}) do
+    function = "#{name}/#{arity}"
+
+    detail =
+      cond do
+        module == "erlang" and function in @erlang_runtime_state ->
+          "which can differ between runs"
+
+        module == "Elixir.Enum" and {name, arity} in @enum_random ->
+          "which uses randomness"
+
+        true ->
+          "which isn't on the allowlist"
+      end
+
+    "calls #{display(module)}.#{function}, #{detail}"
   end
 
   defp instructions(%{module: module, instructions: instructions}) do
@@ -225,18 +245,6 @@ defmodule Sturdy.Check do
 
   defp builtin?(%{module: module, function: name, arity: arity}),
     do: "#{name}/#{arity}" in Map.get(@builtins, module, [])
-
-  defp why(%{module: "erlang", function: name, arity: arity}) do
-    if "#{name}/#{arity}" in @erlang_runtime_state,
-      do: "which can differ between runs",
-      else: "which isn't on the allowlist"
-  end
-
-  defp why(%{module: "Elixir.Enum", function: name, arity: arity})
-       when {name, arity} in @enum_random,
-       do: "which uses randomness"
-
-  defp why(_call), do: "which isn't on the allowlist"
 
   defp display("Elixir." <> name), do: name
   defp display(module), do: ":" <> module

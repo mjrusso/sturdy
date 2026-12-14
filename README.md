@@ -512,6 +512,34 @@ compiler returns `{:error, {:check, refusals}}`. Format each refusal with
 `Sturdy.Check.format/1`. The [approval example][approval-clock-check]
 shows the diagnostic for a direct clock read.
 
+By default, the checker refuses `x.field` when Elixir emits a fallback that
+calls a function if `x` is a module. For example, this access is refused
+because `order` could be a module.
+
+```elixir
+def run(order) do
+  Sturdy.Program.call("charge", %{"amount" => order.total})
+end
+```
+
+Match on the map to read the field directly. This function head raises
+`FunctionClauseError` if the key is missing.
+
+```elixir
+def run(%{total: total}) do
+  Sturdy.Program.call("charge", %{"amount" => total})
+end
+```
+
+Use `Map.fetch!/2` to keep the `KeyError` that a missing map key raises
+with `x.field`.
+
+```elixir
+def run(order) do
+  Sturdy.Program.call("charge", %{"amount" => Map.fetch!(order, :total)})
+end
+```
+
 ### Set sandbox limits
 
 For user-supplied code, set finite `:max_fuel` and `:max_lifetime` values

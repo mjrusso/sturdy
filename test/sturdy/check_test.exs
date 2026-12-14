@@ -107,6 +107,18 @@ defmodule Sturdy.CheckTest do
            ]
   end
 
+  test "a refused field access names the source syntax and its lines" do
+    report = report([call("elixir_erl_pass", "no_parens_remote", 2, [4, 7])])
+
+    assert {:error, [refusal]} = Check.check(report, "program")
+
+    assert Check.format(refusal) ==
+             "Program (line 4, 7): uses `x.field`, which can call a function when `x` is a module. " <>
+               "Match on the map or use `Map.fetch!/2` to read a field"
+
+    assert Check.check(report, "program", [:elixir_erl_pass]) == :ok
+  end
+
   test "a report must contain modules for the requested application" do
     assert {:error, [refusal]} = Check.check(report([]), "other")
     assert Check.format(refusal) == ~s(the call report contains no modules for "other")
