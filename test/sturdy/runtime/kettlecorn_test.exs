@@ -256,6 +256,89 @@ defmodule Sturdy.Runtime.KettlecornTest do
   end
 
   @tag :tmp_dir
+  test "compile/2 compiles against a prebuilt guest library", ctx do
+    guest = Sturdy.Runtime.Kettlecorn.guest_sources()
+    out = &Path.join(ctx.tmp_dir, &1)
+
+    {:ok, library} = Sturdy.Runtime.Kettlecorn.compile_library(out: out.("build[1]/library"))
+    assert String.starts_with?(library, out.("build[1]/library/"))
+
+    {:ok, _merged} =
+      Kettlecorn.Source.compile(
+        Map.put(guest, "lib/recipe.ex", """
+        defmodule Recipe do
+          def greet(name) do
+            {:ok, reply} = Sturdy.Program.call("prompt", %{"agent" => name})
+            "hello " <> reply
+          end
+        end
+        """),
+        app: :recipe_guest,
+        out: out.("nest/merged")
+      )
+
+    sources = %{
+      "lib/greeting.ex" => "defmodule Greeting, do: def(run(name), do: Recipe.greet(name))"
+    }
+
+    entry = {"Elixir.Greeting", :run}
+    opts = [app: :greeting, out: out.("program"), entry: entry, allow: [Recipe]]
+
+    # `link/..` is `nest` only if the link is resolved before `..`.
+    File.mkdir_p!(out.("nest/inner"))
+    File.ln_s!("nest/inner", out.("link"))
+    merged = out.("link/../merged")
+
+    assert {:ok, bundle} =
+             Sturdy.Runtime.Kettlecorn.compile(sources, Keyword.put(opts, :library, merged))
+
+    {:ok, _run} =
+      Sturdy.Worker.start_link(
+        program_version: "v1",
+        run_id: "run",
+        store: ctx.store,
+        runtime: {Sturdy.Runtime.Kettlecorn, app: bundle},
+        handler: {Sturdy.TestHandler, self()},
+        entry: entry,
+        input: "a"
+      )
+
+    assert_receive {:dispatched, call}, 30_000
+    :ok = Sturdy.complete(call, {:ok, "A"})
+    assert_receive {:sturdy, _, "run", {:returned, "hello A"}}, 30_000
+
+    stale_digest =
+      String.replace(
+        guest["lib/guest_library.ex"],
+        ~r/"[0-9a-f]{64}"/,
+        ~s("#{String.duplicate("0", 64)}")
+      )
+
+    {:ok, %{dir: forged}} =
+      Kettlecorn.Source.compile(Map.put(guest, "lib/guest_library.ex", stale_digest),
+        app: :sturdy_guest,
+        out: out.("forged")
+      )
+
+    {:ok, %{dir: plain}} =
+      Kettlecorn.Source.compile(%{"lib/plain.ex" => "defmodule Plain, do: nil"},
+        app: :plain,
+        out: out.("plain")
+      )
+
+    greeting = %{"lib/greeting.ex" => "defmodule Greeting, do: def(run(_), do: :ok)"}
+
+    assert {:ok, _bundle} =
+             Sturdy.Runtime.Kettlecorn.compile(greeting, Keyword.put(opts, :library, library))
+
+    assert {:error, {:library, :mismatch}} =
+             Sturdy.Runtime.Kettlecorn.compile(greeting, Keyword.put(opts, :library, forged))
+
+    assert {:error, {:library, :missing}} =
+             Sturdy.Runtime.Kettlecorn.compile(greeting, Keyword.put(opts, :library, plain))
+  end
+
+  @tag :tmp_dir
   test "compile/2 keeps earlier bundles after successful and rejected builds", ctx do
     module = "Elixir.SturdyEntryIsolation"
     entry = {module, :run}

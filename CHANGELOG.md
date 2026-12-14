@@ -24,6 +24,10 @@ the top and reusing recorded outcomes for matching calls.
 - The optional Kettlecorn adapter compiles and checks programs for replay
   and runs them in a sandbox. Each successful build returns a new bundle
   path to keep with the program version.
+- `Sturdy.Runtime.Kettlecorn.compile/2` can compile against a prebuilt
+  guest library from `compile_library/1`, or a host library that includes
+  `guest_sources/0`. It rejects a library whose recorded source digest is
+  from another Sturdy version.
 - The approval example uses Slap to persist an edit and resume the selected
   program in a new BEAM.
 - `Sturdy.Journal` documents the journal records, and `Sturdy.Key` documents

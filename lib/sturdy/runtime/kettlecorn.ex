@@ -43,10 +43,27 @@ defmodule Sturdy.Runtime.Kettlecorn do
 
   for {_guest, file} <- @guest_files, do: @external_resource(Path.join(@root, file))
 
-  @guest_sources Map.new(
-                   @guest_files,
-                   fn {guest, file} -> {guest, File.read!(Path.join(@root, file))} end
-                 )
+  @library_sources Map.new(
+                     @guest_files,
+                     fn {guest, file} -> {guest, File.read!(Path.join(@root, file))} end
+                   )
+
+  @library_digest @library_sources
+                  |> Enum.sort()
+                  |> Enum.map(fn {path, source} ->
+                    [<<byte_size(path)::32>>, path, <<byte_size(source)::32>>, source]
+                  end)
+                  |> then(&:crypto.hash(:sha256, &1))
+                  |> Base.encode16(case: :lower)
+
+  @digest_module "Elixir.Sturdy.GuestLibrary"
+  @guest_sources Map.put(@library_sources, "lib/guest_library.ex", """
+                 defmodule Sturdy.GuestLibrary do
+                   @moduledoc false
+                   Module.register_attribute(__MODULE__, :sturdy_library_digest, persist: true)
+                   @sturdy_library_digest "#{@library_digest}"
+                 end
+                 """)
 
   @max_host_calls 1024
   @kettlecorn_missing "the :kettlecorn dependency is required for this runtime"
@@ -59,9 +76,51 @@ defmodule Sturdy.Runtime.Kettlecorn do
   end
   """
 
-  @doc "The source files of the guest library, by path."
+  @read_digest """
+  case :beam_lib.chunks(beam, [:attributes]) do
+    {:ok, {_, [attributes: attributes]}} ->
+      case Keyword.get(attributes, :sturdy_library_digest) do
+        [digest] when is_binary(digest) -> digest
+        _ -> ""
+      end
+  end
+  """
+
+  @doc """
+  The source files of the guest library, by path. They include a module
+  that records a digest of the other files, which `compile/2` checks for
+  its `:library` option.
+  """
   @spec guest_sources() :: %{String.t() => String.t()}
   def guest_sources, do: @guest_sources
+
+  @doc """
+  Compiles `guest_sources/0` into a library bundle for `compile/2`'s
+  `:library` option. Build it once and reuse it across program builds, or
+  compile your own guest library against it and pass that library in
+  `compile: [deps: ...]`.
+
+  ## Options
+
+    * `:out` (required): a build directory the caller owns. Each call
+      builds in a new directory inside it, as `compile/2` does.
+    * `:compile`: more options for `Kettlecorn.Source.compile/2`. The
+      helper sets `:app` and `:out` itself.
+
+  Returns `{:ok, bundle}`, the path of the new bundle, or the build errors
+  of `compile/2`.
+  """
+  @spec compile_library(keyword()) :: {:ok, Path.t()} | {:error, {:compile, list()} | String.t()}
+  def compile_library(opts) do
+    opts = Keyword.validate!(opts, [:out, compile: []])
+    extra = Keyword.fetch!(opts, :compile)
+    reject_reserved!(extra, [:app, :out], "compile_library/1")
+
+    with :ok <- kettlecorn_loaded(),
+         {:ok, dir} <- build_dir(opts |> Keyword.fetch!(:out) |> Path.expand()) do
+      in_candidate(dir, fn -> build_library(Path.join(dir, "library"), extra) end)
+    end
+  end
 
   @doc """
   Compiles `sources`, a map of relative paths to Elixir source, into a new
@@ -96,6 +155,15 @@ defmodule Sturdy.Runtime.Kettlecorn do
       `:max_fuel`, used for both compilations and entry validation.
       `:deps` adds bundles the program compiles against, after Sturdy's
       guest library. The helper sets `:app`, `:out`, and `:calls` itself.
+    * `:library`: a bundle that contains Sturdy's guest library, built from
+      this version's `guest_sources/0`, such as one from `compile_library/1`.
+      The helper compiles against it instead of building the library. The
+      bundle can contain other applications, including one that merges the
+      guest sources into its own sources. The check compares the digest
+      recorded by the generated module in `guest_sources/0`, not the
+      compiled guest modules, so build that module from the same map as the
+      rest of the guest sources. Symbolic links in the path are resolved
+      once, and the check and the build both use the bundle they named.
 
   ## Errors
 
@@ -104,6 +172,10 @@ defmodule Sturdy.Runtime.Kettlecorn do
       Format each refusal with `Sturdy.Check.format/1`.
     * `{:missing_entry, {module, function}}`: the program lacks the entry
       function at arity one. The module name is a string.
+    * `{:library, :missing}`: the `:library` bundle doesn't contain
+      Sturdy's guest library, or contains it more than once.
+    * `{:library, :mismatch}`: the `:library` bundle was built from another
+      version's `guest_sources/0`.
   """
   @spec compile(%{String.t() => String.t()}, keyword()) ::
           {:ok, Path.t()}
@@ -111,22 +183,99 @@ defmodule Sturdy.Runtime.Kettlecorn do
              {:compile, list()}
              | String.t()
              | {:check, [Sturdy.Check.refusal()]}
-             | {:missing_entry, {String.t(), atom()}}}
+             | {:missing_entry, {String.t(), atom()}}
+             | {:library, :missing | :mismatch}}
   def compile(sources, opts) do
-    opts = Keyword.validate!(opts, [:app, :out, :entry, allow: [], compile: []])
+    opts = Keyword.validate!(opts, [:app, :out, :entry, :library, allow: [], compile: []])
     out = opts |> Keyword.fetch!(:out) |> Path.expand()
     app = Keyword.fetch!(opts, :app)
     entry = normalize_entry(Keyword.fetch!(opts, :entry))
     {deps, extra} = opts |> Keyword.fetch!(:compile) |> Keyword.pop(:deps, [])
 
-    if key = Enum.find([:app, :out, :calls], &Keyword.has_key?(extra, &1)) do
-      raise ArgumentError,
-            "#{inspect(key)} in :compile is set by Sturdy.Runtime.Kettlecorn.compile/2"
-    end
+    reject_reserved!(extra, [:app, :out, :calls], "compile/2")
 
     with :ok <- kettlecorn_loaded(),
+         {:ok, library} <- pin_library(opts[:library]),
+         :ok <- check_library(library, extra),
          {:ok, dir} <- build_dir(out) do
-      build_candidate(dir, sources, app, entry, opts[:allow], deps, extra)
+      in_candidate(dir, fn ->
+        compile_candidate(dir, sources, app, entry, library, opts[:allow], deps, extra)
+      end)
+    end
+  end
+
+  defp reject_reserved!(extra, reserved, function) do
+    if key = Enum.find(reserved, &Keyword.has_key?(extra, &1)) do
+      raise ArgumentError,
+            "#{inspect(key)} in :compile is set by Sturdy.Runtime.Kettlecorn.#{function}"
+    end
+  end
+
+  defp build_library(out, extra) do
+    opts = Keyword.merge(extra, app: :sturdy_guest, out: out)
+
+    with {:ok, %{dir: link}} <- Kettlecorn.Source.compile(@guest_sources, opts),
+         do: resolve_link(link)
+  end
+
+  # Resolves every symbolic link in the path once, so that the check and the
+  # build both read the same bundle even if the caller republishes the path
+  # or one of its parent directories.
+  defp pin_library(nil), do: {:ok, nil}
+
+  defp pin_library(library) do
+    [root | parts] = library |> Path.absname() |> Path.split()
+    real_path(root, parts, 40)
+  end
+
+  defp real_path(path, [], _hops), do: {:ok, path}
+  defp real_path(path, ["." | rest], hops), do: real_path(path, rest, hops)
+  defp real_path(path, [".." | rest], hops), do: real_path(Path.dirname(path), rest, hops)
+
+  defp real_path(path, [part | rest], hops) do
+    next = Path.join(path, part)
+
+    case File.read_link(next) do
+      {:ok, target} -> follow_link(path, next, target, rest, hops)
+      {:error, :einval} -> real_path(next, rest, hops)
+      error -> file_result(error, next, "read library link")
+    end
+  end
+
+  defp follow_link(_path, link, _target, _rest, 0),
+    do: {:error, "too many symbolic links: #{link}"}
+
+  defp follow_link(path, _link, target, rest, hops) do
+    case Path.split(target) do
+      ["/" | parts] -> real_path("/", parts ++ rest, hops - 1)
+      parts -> real_path(path, parts ++ rest, hops - 1)
+    end
+  end
+
+  defp check_library(nil, _extra), do: :ok
+
+  defp check_library(library, extra) do
+    lib = Path.join(library, "lib")
+
+    apps =
+      case File.ls(lib) do
+        {:ok, apps} -> apps
+        {:error, _reason} -> []
+      end
+
+    beams =
+      for app <- apps,
+          beam = Path.join([lib, app, "ebin", @digest_module <> ".beam"]),
+          File.regular?(beam),
+          do: beam
+
+    with [beam] <- beams,
+         {:ok, bytes} <- file_result(File.read(beam), beam, "read guest library"),
+         {:ok, digest} <- guest_run(@read_digest, [beam: bytes], extra, "check guest library") do
+      if digest == @library_digest, do: :ok, else: {:error, {:library, :mismatch}}
+    else
+      beams when is_list(beams) -> {:error, {:library, :missing}}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -142,8 +291,8 @@ defmodule Sturdy.Runtime.Kettlecorn do
          do: {:ok, dir}
   end
 
-  defp build_candidate(dir, sources, app, entry, allow, deps, extra) do
-    compile_candidate(dir, sources, app, entry, allow, deps, extra)
+  defp in_candidate(dir, build) do
+    build.()
   catch
     kind, reason ->
       remove_candidate(dir)
@@ -171,19 +320,25 @@ defmodule Sturdy.Runtime.Kettlecorn do
     end
   end
 
-  defp compile_candidate(dir, sources, app, entry, allow, deps, extra) do
-    library_opts = Keyword.merge(extra, app: :sturdy_guest, out: Path.join(dir, "library"))
+  defp compile_candidate(dir, sources, app, entry, library, allow, deps, extra) do
     program_opts = Keyword.merge(extra, app: app, out: Path.join(dir, "program"), calls: true)
 
-    with {:ok, %{dir: library}} <- Kettlecorn.Source.compile(@guest_sources, library_opts),
-         {:ok, %{dir: bundle, calls: report}} <-
+    with {:ok, library} <- candidate_library(dir, library, extra),
+         {:ok, %{dir: link, calls: report}} <-
            Kettlecorn.Source.compile(sources, [{:deps, [library | deps]} | program_opts]),
          :ok <- check(report, app, allow),
-         {:ok, target} <- file_result(File.read_link(bundle), bundle, "read bundle link"),
-         bundle = Path.expand(target, Path.dirname(bundle)),
+         {:ok, bundle} <- resolve_link(link),
          :ok <- entry_defined(report, app, entry, bundle, extra) do
       {:ok, bundle}
     end
+  end
+
+  defp candidate_library(dir, nil, extra), do: build_library(Path.join(dir, "library"), extra)
+  defp candidate_library(_dir, library, _extra), do: {:ok, library}
+
+  defp resolve_link(link) do
+    with {:ok, target} <- file_result(File.read_link(link), link, "read bundle link"),
+         do: {:ok, Path.expand(target, Path.dirname(link))}
   end
 
   defp kettlecorn_loaded do
@@ -211,13 +366,22 @@ defmodule Sturdy.Runtime.Kettlecorn do
   end
 
   defp exported?(bytes, function, extra) do
-    limits = Keyword.take(extra, [:runtime, :max_fuel, :max_lifetime, :max_memory])
     binding = [beam: bytes, function: Atom.to_string(function)]
 
-    case Kettlecorn.run(@check_export, [binding: binding] ++ limits) do
-      {:ok, %{"value" => value}} when value in [0, 1] -> value == 1
-      {:ok, _reply} -> {:error, "could not check entry exports: unexpected success reply"}
-      {:error, reason} -> {:error, "could not check entry exports: #{inspect(reason)}"}
+    case guest_run(@check_export, binding, extra, "check entry exports") do
+      {:ok, value} when value in [0, 1] -> value == 1
+      {:ok, _value} -> {:error, "could not check entry exports: unexpected success reply"}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  defp guest_run(code, binding, extra, action) do
+    limits = Keyword.take(extra, [:runtime, :max_fuel, :max_lifetime, :max_memory])
+
+    case Kettlecorn.run(code, [binding: binding] ++ limits) do
+      {:ok, %{"value" => value}} -> {:ok, value}
+      {:ok, _reply} -> {:error, "could not #{action}: unexpected success reply"}
+      {:error, reason} -> {:error, "could not #{action}: #{inspect(reason)}"}
     end
   end
 

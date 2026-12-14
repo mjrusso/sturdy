@@ -476,6 +476,33 @@ Keep the returned bundle path for each version a run can select. Compile
 each version into a separate `out:` directory so you can remove that
 directory when no run uses the version.
 
+### Reuse a guest library
+
+By default, `compile/2` builds Sturdy's guest library into each program
+bundle. A host with its own guest library that calls `Sturdy.Program` needs
+the guest modules in that library too, and the default build would add a
+second copy. Pass a bundle that already contains them as `:library`
+instead, such as one from `compile_library/1`:
+
+```elixir
+{:ok, library} = Sturdy.Runtime.Kettlecorn.compile_library(out: "build/library")
+
+{:ok, bundle} =
+  Sturdy.Runtime.Kettlecorn.compile(sources,
+    app: :program,
+    out: out,
+    entry: entry,
+    library: library
+  )
+```
+
+If your own guest library calls `Sturdy.Program`, either compile it against
+that bundle and add it under `compile: [deps: [...]]`, or merge
+`Sturdy.Runtime.Kettlecorn.guest_sources/0` into its sources and pass your
+library as `:library`. `compile/2` returns `{:error, {:library, :mismatch}}`
+for a library built from another Sturdy version's guest sources, so rebuild
+it when you upgrade Sturdy.
+
 ### Check a program for replay
 
 `compile/2` runs [`Sturdy.Check`][check-api] on the compiled program's call
