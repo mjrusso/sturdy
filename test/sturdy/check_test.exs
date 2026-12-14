@@ -37,6 +37,7 @@ defmodule Sturdy.CheckTest do
 
   test "pure modules, the program's own, Sturdy.Program and the allowed ones pass" do
     imports = [
+      call("Elixir.Enum", "__in__", 2),
       call("Elixir.Enum", "map", 2),
       call("erlang", "+", 2),
       call("maps", "get", 2),

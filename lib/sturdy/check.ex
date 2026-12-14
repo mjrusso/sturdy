@@ -67,7 +67,7 @@ defmodule Sturdy.Check do
     "Elixir.Base" => ~w(decode16/1 decode16/2 decode32/1 decode32/2 decode64/1 decode64/2
       encode16/1 encode16/2 encode32/1 encode32/2 encode64/1 encode64/2
       url_decode64/1 url_decode64/2 url_encode64/1 url_encode64/2),
-    "Elixir.Enum" => ~w(all?/1 all?/2 any?/1 any?/2 at/2 at/3 chunk_by/2 chunk_every/2
+    "Elixir.Enum" => ~w(__in__/2 all?/1 all?/2 any?/1 any?/2 at/2 at/3 chunk_by/2 chunk_every/2
       chunk_every/3 chunk_every/4 concat/1 concat/2 count/1 count/2 dedup/1 dedup_by/2
       drop/2 drop_every/2 drop_while/2 each/2 empty?/1 fetch/2 fetch!/2 filter/2 find/2
       find/3 find_index/2 find_value/2 find_value/3 flat_map/2 flat_map_reduce/3 frequencies/1

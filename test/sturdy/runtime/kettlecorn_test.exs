@@ -212,9 +212,9 @@ defmodule Sturdy.Runtime.KettlecornTest do
     sources = %{
       "lib/greeting.ex" => """
       defmodule Greeting do
-        def run(name) do
+        def run([name | greetings]) do
           {:ok, reply} = Sturdy.Program.call("prompt", %{"agent" => name})
-          "hello " <> reply
+          if "hello" in greetings, do: "hello " <> reply, else: reply
         end
       end
       """
@@ -233,7 +233,7 @@ defmodule Sturdy.Runtime.KettlecornTest do
         runtime: {Sturdy.Runtime.Kettlecorn, app: bundle},
         handler: {Sturdy.TestHandler, self()},
         entry: entry,
-        input: "a"
+        input: ["a", "hello"]
       )
 
     assert_receive {:dispatched, call}, 30_000
