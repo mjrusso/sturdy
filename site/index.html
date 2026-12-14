@@ -80,28 +80,33 @@
         Sturdy is a durable execution library for Elixir. A program that
         uses Sturdy keeps its progress across crashes, restarts, and
         deploys, so it can wait hours or days for a person, an external
-        job, or a timer.
+        job, or a timer. You can change its code while it waits or after
+        it fails, then resume the same run.
       </p>
 
       <p>
-        Sturdy writes the program's external call outcomes, the signals it
-        receives, and the clock values it reads to a journal, kept in
-        persistent storage provided by your application. When a new worker
-        takes over, it runs the program from the top. Sturdy reuses recorded
-        outcomes for matching calls. For example, if a deploy interrupts a
-        program that is generating a report, the new worker reuses the data
-        the program already fetched. If a call's outcome hasn't been recorded, its
-        handler may receive it again.
+        Sturdy keeps a journal of the program’s external call outcomes, the
+        signals it receives, and the clock values it reads. Your application
+        stores the journal. To resume a run, Sturdy runs the program from
+        the top. It reuses recorded outcomes for matching calls, and the
+        rest of the code runs again. If a deploy interrupts a program that
+        is generating a report, for example, the resumed run reuses the data
+        the program already fetched.
       </p>
 
       <p>
-        If a bug causes a program to fail, you can fix the code and resume
-        the same run. You can also change the code while a run is waiting.
-        Before you commit the change, use the
-        <a href="https://github.com/mjrusso/sturdy#preview-and-apply-an-edit">edit API</a>
-        to preview it against the run's journal. Sturdy shows which outcomes
-        carry over, which calls are new, and whether the program would finish,
-        wait, or fail.
+        You can
+        <a href="https://github.com/mjrusso/sturdy#preview-and-apply-an-edit">preview a code change</a>
+        before you apply it. The preview runs the new code against a copy of
+        the run’s journal and shows which outcomes it would reuse, which new
+        calls it would reach, and whether it would finish, wait, or fail.
+      </p>
+
+      <p>
+        Your application supplies handlers for external calls and decides
+        when to resume runs. If a call’s outcome hasn’t been recorded,
+        Sturdy may dispatch it again, so use an idempotency key for calls
+        with side effects.
       </p>
 
       <h2>Getting started</h2>

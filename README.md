@@ -6,20 +6,20 @@ Sturdy is a durable execution library for Elixir. A program that uses
 Sturdy keeps its progress across crashes, restarts, and deploys, so it can
 wait hours or days for a person, an external job, or a timer.
 
-Sturdy writes the program's external call outcomes, the signals it
-receives, and the clock values it reads to a journal, kept in persistent
-storage provided by your application. When a new worker takes over, it runs
-the program from the top. Sturdy reuses recorded outcomes for matching
-calls instead of repeating the work, and the rest of the program's code
-runs again. For example, if a deploy interrupts a program that is
-generating a report, the new worker reuses the data the program already
-fetched.
+Sturdy keeps a journal of the program's external call outcomes, the signals
+it receives, and the clock values it reads. Your application stores the
+journal. When a new worker takes over, it runs the program from the top.
+Sturdy reuses recorded outcomes for matching calls instead of repeating the
+work, and the rest of the program's code runs again. For example, if a
+deploy interrupts a program that is generating a report, the new worker
+reuses the data the program already fetched.
 
 If a bug causes a program to fail, you can fix the code and resume the same
-run. You can also change the code while a run is waiting. Sturdy lets you
-preview a change against the run's journal to see which outcomes the new
-code would reuse, which new calls it would reach, and where it would wait
-or finish.
+run. You can also change the code while a run is waiting. In either case,
+you can [preview the change](#preview-and-apply-an-edit) before you apply
+it. The preview runs the new code against a copy of the run's journal and
+shows which outcomes it would reuse, which new calls it would reach, and
+whether it would finish, wait, or fail.
 
 Write the program as an Elixir function that uses `Sturdy.Program`. Your
 application supplies handlers and decides when to start workers. Programs
