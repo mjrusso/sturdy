@@ -21,6 +21,9 @@ the top and reusing recorded outcomes for matching calls.
 - `Sturdy.preview/2` with `from: n` runs segment `n` through the current
   one and reports where the new code would have ended each segment
   differently.
+- `Sturdy.Journal.signals/1` lists a segment's buffered signals as
+  `Sturdy.Signal` structs, with each signal's journal index, the segment
+  it was sent in, and its ID.
 - Hosts can send signals and record outcomes while a worker is stopped.
   They can inspect the selected program version, recorded calls and
   outcomes, and the program's return value.

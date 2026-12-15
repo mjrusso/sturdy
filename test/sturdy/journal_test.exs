@@ -34,7 +34,9 @@ defmodule Sturdy.JournalTest do
     assert journal.ended == {:returned, "first"}
     assert journal.unused_calls == ["old-call"]
 
-    assert Journal.untaken_signals(journal) == [%{"position" => 0, "topic" => "approval"}]
+    assert Journal.signals(journal) == [
+             %Sturdy.Signal{index: 0, segment: 1, topic: "approval", value: "before", id: nil}
+           ]
 
     assert journal.count == 5
   end
@@ -136,6 +138,18 @@ defmodule Sturdy.JournalTest do
     end
   end
 
+  test "a buffered signal keeps the segment it was sent in" do
+    journal =
+      Journal.fold(Journal.new(), [
+        signal("carried"),
+        %{"type" => "continued", "segment" => 2, "state" => nil},
+        signal("new")
+      ])
+
+    assert [%{value: "carried", segment: 1}, %{value: "new", segment: 2}] =
+             Journal.signals(journal)
+  end
+
   test "calls read from the journal carry their outcomes, apart from incoming dependency IDs" do
     journal =
       Journal.fold(Journal.new(), [
@@ -163,9 +177,9 @@ defmodule Sturdy.JournalTest do
     journal = Journal.fold(Journal.new(), records)
     assert {journal.segment, Journal.outcome(journal, "w")} == {2, {{:ok, "taken"}, []}}
 
-    assert Journal.untaken_signals(journal) == [
-             %{"position" => 0, "topic" => "approval"},
-             %{"position" => 2, "topic" => "approval"}
+    assert Journal.signals(journal) == [
+             %Sturdy.Signal{index: 0, segment: 1, topic: "approval", value: "kept", id: "first"},
+             %Sturdy.Signal{index: 2, segment: 1, topic: "approval", value: "later", id: nil}
            ]
   end
 
@@ -244,7 +258,7 @@ defmodule Sturdy.JournalTest do
     projected = Journal.project_call(journal, fields)
     assert projected.calls == %{"stored" => stored}
     assert Journal.outcome(projected, "projected") == {{:ok, "approved"}, []}
-    assert Journal.untaken_signals(projected) == []
+    assert Journal.signals(projected) == []
     assert Journal.owner(projected, "approval", [[0, 1]]) == branch
   end
 
@@ -314,7 +328,7 @@ defmodule Sturdy.JournalTest do
       assert Journal.outcome(journal, "first") == {{:ok, "first"}, []}
       assert Journal.outcome(journal, "second") == {{:ok, "next"}, []}
       assert Journal.outcome(journal, "third") == {{:ok, "next"}, []}
-      assert Journal.untaken_signals(journal) == []
+      assert Journal.signals(journal) == []
     end
   end
 

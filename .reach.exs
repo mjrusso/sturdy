@@ -21,6 +21,7 @@ program = ["Sturdy.Program", "Sturdy.Runtime", "Sturdy.Runtime.Program", "Sturdy
       "Sturdy.Preview",
       "Sturdy.Preview.Segment",
       "Sturdy.Replay",
+      "Sturdy.Signal",
       "Sturdy.Worker",
       "Sturdy.Worker.Attempt",
       "Sturdy.Worker.Activation",

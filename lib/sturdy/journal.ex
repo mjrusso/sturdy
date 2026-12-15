@@ -22,8 +22,8 @@ defmodule Sturdy.Journal do
       journal of the same run with a larger `count` has read more records.
 
   Positions in the journal count from 0 across all segments. Read the
-  calls with `calls/1`, `pending/1`, `call/2`, and `outcome/2`. The other
-  fields are internal.
+  calls with `calls/1`, `pending/1`, `call/2`, and `outcome/2`, and the
+  buffered signals with `signals/1`. The other fields are internal.
 
   ## Segments
 
@@ -142,7 +142,10 @@ defmodule Sturdy.Journal do
           },
           outcomes: %{String.t() => {outcome(), [String.t()], non_neg_integer() | nil}},
           call_indexes: %{String.t() => non_neg_integer()},
-          signals: %{String.t() => :queue.queue({non_neg_integer(), term()})},
+          signals: %{
+            String.t() =>
+              :queue.queue({non_neg_integer(), pos_integer(), String.t() | nil, term()})
+          },
           signal_ids: MapSet.t(String.t()),
           queued: %{String.t() => :queue.queue(String.t())},
           suspended: %{String.t() => String.t()},
@@ -381,13 +384,17 @@ defmodule Sturdy.Journal do
     end
   end
 
-  @doc false
-  @spec untaken_signals(t()) :: [%{String.t() => term()}]
-  def untaken_signals(journal) do
-    for {topic, signals} <- journal.signals, {position, _value} <- :queue.to_list(signals) do
-      %{"position" => position, "topic" => topic}
+  @doc """
+  The buffered signals: those no wait has taken, including ones sent
+  during earlier segments, ordered by `index`. See `Sturdy.Signal`.
+  """
+  @spec signals(t()) :: [Sturdy.Signal.t()]
+  def signals(journal) do
+    for {topic, signals} <- journal.signals,
+        {index, segment, id, value} <- :queue.to_list(signals) do
+      %Sturdy.Signal{index: index, segment: segment, topic: topic, value: value, id: id}
     end
-    |> Enum.sort_by(& &1["position"])
+    |> Enum.sort_by(& &1.index)
   end
 
   @doc """
@@ -500,7 +507,7 @@ defmodule Sturdy.Journal do
         do: raise(InvalidRecord, "invalid signal record")
 
       journal = remember_signal_id(journal, Map.fetch(record, "id"))
-      take_signal(journal, record["topic"], record["value"])
+      take_signal(journal, record["topic"], id, record["value"])
     end
   end
 
@@ -709,7 +716,7 @@ defmodule Sturdy.Journal do
 
   defp start_wait(journal, key, topic) do
     case take_first(journal.signals, topic) do
-      {:ok, {index, value}, signals} ->
+      {:ok, {index, _segment, _id, value}, signals} ->
         decide(%{journal | signals: signals}, key, {:ok, value}, [], index)
 
       :empty ->
@@ -717,13 +724,13 @@ defmodule Sturdy.Journal do
     end
   end
 
-  defp take_signal(journal, topic, value) do
+  defp take_signal(journal, topic, id, value) do
     case take_first(journal.queued, topic) do
       {:ok, key, queued} ->
         decide(%{journal | queued: queued}, key, {:ok, value}, [], journal.record_index)
 
       :empty ->
-        signal = {journal.record_index, value}
+        signal = {journal.record_index, journal.segment, id, value}
         {%{journal | signals: enqueue(journal.signals, topic, signal)}, nil}
     end
   end

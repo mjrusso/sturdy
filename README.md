@@ -345,8 +345,8 @@ journal while a run's worker is running or stopped.
 - `journal/3` reads the current segment: the selected program version,
   how the segment ended (`ended`), and the recorded calls. Use
   `Sturdy.Journal.calls/1` for all calls, `pending/1` for calls without
-  outcomes, or `call/2` to look up one key. Pass `segment: n` to read an
-  earlier segment.
+  outcomes, or `call/2` to look up one key. `signals/1` lists the signals
+  no wait has taken yet. Pass `segment: n` to read an earlier segment.
 - `journals/2` reads every segment's journal from one read of the store.
   The `versions` field lists the versions selected for the segment and
   the journal index of each selection.

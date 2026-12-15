@@ -870,9 +870,7 @@ defmodule Sturdy.WorkerTest do
       journal = Sturdy.Journal.fold(Sturdy.Journal.new(), records)
       assert journal.unused_calls == Enum.sort([a.key, b.key])
 
-      assert Sturdy.Journal.untaken_signals(journal) == [
-               %{"position" => 0, "topic" => "elsewhere"}
-             ]
+      assert [%Sturdy.Signal{index: 0, topic: "elsewhere"}] = Sturdy.Journal.signals(journal)
     end
   end
 

@@ -65,6 +65,7 @@ defmodule Sturdy.MixProject do
           Sturdy,
           Sturdy.Worker,
           Sturdy.Call,
+          Sturdy.Signal,
           Sturdy.Journal,
           Sturdy.Preview,
           Sturdy.Preview.Segment
