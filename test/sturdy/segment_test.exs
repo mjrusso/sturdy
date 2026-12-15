@@ -123,19 +123,23 @@ defmodule Sturdy.SegmentTest do
     assert [b2, b3] = boundaries
     assert first < b2 and b2 < second and second < b3 and b3 < third
 
-    assert {:ok, %{ended: {:continued, second}}} = Sturdy.journal(ctx.store, id, segment: 1)
+    assert {:ok, journals} = Sturdy.journals(ctx.store, id)
 
-    assert {:ok, %{input: ^second, ended: {:continued, third}}} =
-             Sturdy.journal(ctx.store, id, segment: 2)
-
-    assert {:ok, %{input: ^third, ended: {:returned, _value}}} =
-             Sturdy.journal(ctx.store, id, segment: 3)
+    assert [
+             %{segment: 1, versions: [{"v1", _}], ended: {:continued, second}},
+             %{segment: 2, input: second, ended: {:continued, third}},
+             %{segment: 3, input: third, ended: {:returned, _value}}
+           ] = journals
 
     assert {:ok, first} = Sturdy.journal(ctx.store, id, segment: 1)
     assert [%Sturdy.Call{segment: 1, outcome: {:ok, "reply 1"}}] = Sturdy.Journal.calls(first)
 
     assert {:ok, %{segment: 3, ended: {:returned, _}}} = Sturdy.journal(ctx.store, id)
     assert {:error, :unknown_segment} = Sturdy.journal(ctx.store, id, segment: 4)
+
+    for journal <- journals do
+      assert {:ok, journal} == Sturdy.journal(ctx.store, id, segment: journal.segment)
+    end
   end
 
   @tag :capture_log
@@ -359,7 +363,8 @@ defmodule Sturdy.SegmentTest do
 
       start(ctx, :rounds, %{}, program_version: "v2")
       assert %{segment: 2} = assert_dispatched()
-      assert {:ok, %{segment: 2, program_version: "v2"}} = Sturdy.journal(ctx.store, id)
+      assert {:ok, [first, %{versions: [{"v2", _}]}]} = Sturdy.journals(ctx.store, id)
+      assert Sturdy.Journal.next_version(first) == "v2"
     end
 
     test "with a preview whose version was changed is a separate selection", ctx do

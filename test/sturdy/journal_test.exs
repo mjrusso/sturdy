@@ -169,6 +169,37 @@ defmodule Sturdy.JournalTest do
            ]
   end
 
+  test "a segment's version indexes point to the records that selected its versions" do
+    {:ok, memory} = Sturdy.Store.Memory.start_link()
+    store = {Sturdy.Store.Memory, memory}
+    edit = &%{"type" => "edit", "program_version" => &1}
+
+    records = [
+      %{"type" => "start", "format" => 1, "program_version" => "v1", "input" => nil},
+      Records.call("a", "prompt", %{}),
+      edit.("v2"),
+      Sturdy.Journal.Record.result(1, "a", {:ok, 1}, []),
+      edit.("v3"),
+      %{"type" => "continued", "segment" => 2, "state" => nil},
+      Map.put(Records.call("a", "prompt", %{}), "segment", 2)
+    ]
+
+    records
+    |> Enum.with_index()
+    |> Enum.each(fn
+      {%{"type" => "edit"} = record, cursor} ->
+        :ok = Sturdy.Store.commit_edit(store, "run", cursor, record["program_version"])
+
+      {record, _cursor} ->
+        {:ok, nil} = Sturdy.Store.append(store, "run", [record], nil)
+    end)
+
+    assert {:ok, [first, second]} = Sturdy.journals(store, "run")
+    assert Journal.next_version(first) == "v3"
+    assert first.versions == [{"v1", 0}, {"v2", 2}, {"v3", 4}]
+    assert second.versions == [{"v3", 5}]
+  end
+
   describe "a call's indexes" do
     defp indexes(records, key) do
       call = Journal.call(Journal.fold(Journal.new(), records), key)

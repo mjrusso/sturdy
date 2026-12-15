@@ -102,7 +102,7 @@ defmodule Sturdy do
   Use this when work finishes after `c:Sturdy.Handler.dispatch/2` returns
   `:pending`. Any process can complete the call, even if the worker has
   stopped. Pass the call from `dispatch/2`, a `{:waiting, calls}` event,
-  or a journal read with `journal/3`. Sturdy notifies
+  or a journal read with `journal/3` or `journals/2`. Sturdy notifies
   a running worker.
 
   The first outcome in journal order wins, so a late completion, such as
@@ -177,6 +177,20 @@ defmodule Sturdy do
       [] ->
         with {:ok, journal, _cursor} <- Journal.load(store, run_id), do: {:ok, journal}
     end
+  end
+
+  @doc """
+  Reads and folds the journal once and returns the segments in order,
+  with the current segment last. Each journal lists the versions selected
+  for that segment and shows how it ended. Returns the same errors as
+  `journal/3` apart from `:unknown_segment`.
+  """
+  @spec journals(Store.t(), term()) ::
+          {:ok, [Journal.t(), ...]}
+          | {:error, {:store, :load, term()} | {:journal, String.t()}}
+  def journals(store, run_id) do
+    with {:ok, journals, _cursor} <- Journal.load_segments(store, run_id),
+         do: {:ok, journals}
   end
 
   @doc """

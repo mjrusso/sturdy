@@ -12,9 +12,10 @@ the top and reusing recorded outcomes for matching calls.
 - Programs can end a segment with `Sturdy.Program.continue_as_new/1`. The
   next segment starts from the given state and replays nothing from
   earlier segments. Buffered signals carry over.
-- Hosts can read any segment with `Sturdy.journal/3`. A journal's
-  `ended` field says how the segment ended. A call is identified by its
-  run ID, segment, and key.
+- Hosts can read one segment with `Sturdy.journal/3` or all segments in
+  one store read with `Sturdy.journals/2`. Each journal lists the versions
+  selected for the segment and shows how it ended. The run ID, segment,
+  and key identify a call.
 - Hosts can use `index` and `outcome_index` to find the journal records
   that created a call and resolved it.
 - `Sturdy.preview/2` with `from: n` runs segment `n` through the current

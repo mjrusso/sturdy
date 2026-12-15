@@ -293,7 +293,8 @@ Buffered signals carry over in journal order. Each segment starts with
 its own calls, outcomes, deadlines, and `exclusive:` reservations.
 The journal still contains the records from earlier segments.
 
-Read an earlier segment with `Sturdy.journal(store, run_id, segment: n)`.
+Read an earlier segment with `Sturdy.journal(store, run_id, segment: n)`,
+or every segment with `Sturdy.journals/2`.
 
 ## Integrate Sturdy
 
@@ -346,6 +347,9 @@ journal while a run's worker is running or stopped.
   `Sturdy.Journal.calls/1` for all calls, `pending/1` for calls without
   outcomes, or `call/2` to look up one key. Pass `segment: n` to read an
   earlier segment.
+- `journals/2` reads every segment's journal from one read of the store.
+  The `versions` field lists the versions selected for the segment and
+  the journal index of each selection.
 
 Each `Sturdy.Call` has an `index`, the position of its `call` record in
 the run's journal, and an `outcome_index`, the position of the record that

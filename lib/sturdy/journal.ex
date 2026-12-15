@@ -1,13 +1,19 @@
 defmodule Sturdy.Journal do
   @moduledoc """
   One segment of a run's journal, folded in store order. Get one with
-  `Sturdy.journal/3`.
+  `Sturdy.journal/3`, or every segment of a run with `Sturdy.journals/2`.
 
   Its public fields:
 
     * `run_id`.
     * `segment`: the segment's number, counting from 1.
     * `program_version`: the version the segment is selected to run.
+    * `versions`: the versions selected for the segment, in order. A
+      version can be replaced before a worker runs it. Each
+      entry is `{version, index}`, where `index` is the position in the
+      run's journal of the record that selected the version: a `start`,
+      `edit`, or `continued` record. A call whose `Sturdy.Call` `index` is
+      larger was first recorded under that version or a later one.
     * `input`: the segment's recorded input, or `:unrecorded` before the
       first worker starts the run.
     * `ended`: `{:continued, state}` once the program continued into the
@@ -121,8 +127,8 @@ defmodule Sturdy.Journal do
           {:ok, Sturdy.Runtime.json_value()} | {:error, Sturdy.Runtime.json_value()} | :timeout
 
   @typedoc """
-  A folded journal. Only `run_id`, `segment`, `program_version`, `input`,
-  `ended`, and `count` are public.
+  A folded journal. Only `run_id`, `segment`, `program_version`,
+  `versions`, `input`, `ended`, and `count` are public.
   """
   @type t :: %__MODULE__{
           run_id: term(),
@@ -141,6 +147,7 @@ defmodule Sturdy.Journal do
           queued: %{String.t() => :queue.queue(String.t())},
           suspended: %{String.t() => String.t()},
           program_version: String.t() | nil,
+          versions: [{String.t(), non_neg_integer()}],
           input: Sturdy.Runtime.json_value() | :unrecorded,
           selection_generation: non_neg_integer(),
           selection: {String.t(), String.t()} | nil,
@@ -166,6 +173,7 @@ defmodule Sturdy.Journal do
             queued: %{},
             suspended: %{},
             program_version: nil,
+            versions: [],
             input: :unrecorded,
             selection_generation: 0,
             selection: nil,
@@ -211,7 +219,7 @@ defmodule Sturdy.Journal do
   @spec load_segments(Sturdy.Store.t(), term(), pos_integer(), pos_integer() | nil) ::
           {:ok, [t(), ...], term()}
           | {:error, :unknown_segment | {:store, :load, term()} | {:journal, String.t()}}
-  def load_segments(store, run_id, from, to \\ nil) do
+  def load_segments(store, run_id, from \\ 1, to \\ nil) do
     keep? = &(&1 >= from and (is_nil(to) or &1 <= to))
 
     with {:ok, records, cursor} <- load_records(store, run_id),
@@ -291,7 +299,7 @@ defmodule Sturdy.Journal do
   defp advance(journal, record), do: advance(journal, record, journal.count)
 
   # `index` is the record's position in the store, or `nil` for a record
-  # that isn't stored. Calls, outcomes, and signals the record
+  # that isn't stored. Calls, outcomes, versions, and signals the record
   # adds take it as their index.
   defp advance(journal, record, index) do
     {next, decided} = fold_record(%{journal | record_index: index}, record)
@@ -644,7 +652,14 @@ defmodule Sturdy.Journal do
   end
 
   defp put_version(journal, nil), do: journal
-  defp put_version(journal, version), do: %{journal | program_version: version}
+  defp put_version(%{program_version: version} = journal, version), do: journal
+
+  defp put_version(journal, version),
+    do: %{
+      journal
+      | program_version: version,
+        versions: journal.versions ++ [{version, journal.record_index}]
+    }
 
   defp remember_signal_id(journal, :error), do: journal
 
