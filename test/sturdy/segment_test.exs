@@ -261,6 +261,9 @@ defmodule Sturdy.SegmentTest do
     assert {:ok, preview} = preview(ctx, :rounds)
     assert [:same, :same] = Enum.map(preview.segments, & &1.ending)
     assert %{diverges_at: nil, unknown_at: nil} = preview
+
+    assert {:error, :already_returned} =
+             Sturdy.select_next_version(%{preview | program_version: "v2"})
   end
 
   describe "a preview of earlier segments" do
@@ -319,6 +322,167 @@ defmodule Sturdy.SegmentTest do
     end
   end
 
+  describe "a version selected for the next segment" do
+    setup ctx do
+      worker = start(ctx, :rounds, %{round: 1, last: 3})
+      %{worker: worker, call: assert_dispatched()}
+    end
+
+    test "stops the worker at the boundary for a worker on that version to continue", ctx do
+      id = ctx.id
+      monitor = Process.monitor(ctx.worker)
+      {:ok, preview} = preview_version(ctx, "v2")
+      assert :ok = Sturdy.select_next_version(preview)
+      assert :ok = Sturdy.select_next_version(preview)
+      assert {:ok, journal} = Sturdy.journal(ctx.store, id)
+      assert journal.program_version == "v1"
+      assert Sturdy.Journal.next_version(journal) == "v2"
+
+      answer(ctx.call, "reply 1")
+      assert_receive {:sturdy, _, ^id, {:continued, 2, _state}}
+      assert_receive {:sturdy, _, ^id, {:next_version, "v2"}}
+      assert_receive {:DOWN, ^monitor, :process, _pid, :normal}
+      refute_received {:dispatched, _call}
+
+      monitor = Process.monitor(start(ctx, :rounds, %{}, program_version: "v1"))
+      assert_receive {:sturdy, _, ^id, {:failed, {:program_version_mismatch, "v1", "v2"}}}
+      assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+
+      start(ctx, :rounds, %{}, program_version: "v2")
+      assert %{segment: 2} = assert_dispatched()
+      assert {:ok, %{segment: 2, program_version: "v2"}} = Sturdy.journal(ctx.store, id)
+    end
+
+    test "with a preview whose version was changed is a separate selection", ctx do
+      {:ok, current} = preview_version(ctx, "v1")
+      assert {:error, :same_program_version} = Sturdy.select_next_version(current)
+      assert :ok = Sturdy.select_next_version(%{current | program_version: "v2"})
+      assert {:error, :same_program_version} = Sturdy.select_next_version(current)
+
+      answer(ctx.call, "reply 1")
+      assert_receive {:sturdy, _, _id, {:next_version, "v2"}}
+    end
+
+    test "of an invalid version raises and records nothing", ctx do
+      {:ok, preview} = preview_version(ctx, "v2")
+      {:ok, before} = Sturdy.journal(ctx.store, ctx.id)
+
+      for version <- ["", nil] do
+        assert_raise ArgumentError, ~r/must be a nonempty string/, fn ->
+          Sturdy.select_next_version(%{preview | program_version: version})
+        end
+      end
+
+      assert {:ok, %{count: count}} = Sturdy.journal(ctx.store, ctx.id)
+      assert count == before.count
+    end
+
+    test "loses to a newer one and to the end of the segment", ctx do
+      id = ctx.id
+      {:ok, older} = preview_version(ctx, "v2")
+      {:ok, newer} = preview_version(ctx, "v3")
+      assert :ok = Sturdy.select_next_version(newer)
+      assert {:error, :stale_selection} = Sturdy.select_next_version(older)
+
+      # Selecting the current version cancels the selection.
+      {:ok, back} = preview_version(ctx, "v1")
+      assert :ok = Sturdy.select_next_version(back)
+      {:ok, same} = preview_version(ctx, "v1")
+      assert {:error, :same_program_version} = Sturdy.select_next_version(same)
+
+      {:ok, late} = preview_version(ctx, "v2")
+      answer(ctx.call, "reply 1")
+      assert_receive {:sturdy, _, ^id, {:continued, 2, _state}}
+      assert %{segment: 2} = assert_dispatched()
+      refute_received {:sturdy, _, ^id, {:next_version, _version}}
+      assert {:error, :segment_ended} = Sturdy.select_next_version(late)
+
+      # A retry gets the decision on the first attempt.
+      assert :ok = Sturdy.select_next_version(newer)
+      assert {:error, :stale_selection} = Sturdy.select_next_version(older)
+      assert {:error, :same_program_version} = Sturdy.select_next_version(same)
+    end
+
+    test "is cancelled by an edit to the current segment", ctx do
+      id = ctx.id
+      {:ok, selected} = preview_version(ctx, "v2")
+      assert :ok = Sturdy.select_next_version(selected)
+      {:ok, before_edit} = preview_version(ctx, "v4")
+
+      :ok = stop_supervised(id)
+      {:ok, edit} = preview_version(ctx, "v3")
+      assert :ok = Sturdy.commit_edit(edit)
+      assert {:error, :stale_selection} = Sturdy.select_next_version(before_edit)
+
+      start(ctx, :rounds, %{round: 1, last: 3}, program_version: "v3")
+      answer(ctx.call, "reply 1")
+      assert_receive {:sturdy, _, ^id, {:continued, 2, _state}}
+      assert %{segment: 2} = assert_dispatched()
+      refute_received {:sturdy, _, ^id, {:next_version, _version}}
+      assert {:ok, %{program_version: "v3"}} = Sturdy.journal(ctx.store, id)
+    end
+  end
+
+  describe "a version selected for the next segment, racing the boundary" do
+    setup ctx do
+      worker = start(ctx, :rounds, %{round: 1, last: 3})
+      {Sturdy.Store.Memory, memory} = ctx.store
+      %{worker: worker, memory: memory, call: assert_dispatched()}
+    end
+
+    test "refuses the claim of a worker that read the run before the switch", ctx do
+      id = ctx.id
+      test = self()
+      {:ok, preview} = preview_version(ctx, "v2")
+      :ok = Sturdy.select_next_version(preview)
+
+      pause = fn ->
+        send(test, {:claiming, self()})
+        receive do: (:go -> :ok)
+      end
+
+      store = {Sturdy.HookStore, {ctx.memory, %{claim: pause}}}
+      options = Keyword.put(options(ctx, :rounds, %{round: 1, last: 3}), :store, store)
+      late = start_supervised!({Sturdy.Worker, options}, id: :late)
+      assert_receive {:claiming, ^late}
+
+      monitor = Process.monitor(ctx.worker)
+      answer(ctx.call, "reply 1")
+      assert_receive {:sturdy, _, ^id, {:next_version, "v2"}}
+      assert_receive {:DOWN, ^monitor, :process, _pid, _reason}
+
+      current = start(ctx, :rounds, %{}, program_version: "v2")
+      assert %{segment: 2} = call = assert_dispatched()
+      send(late, :go)
+      assert_receive {:sturdy, ^late, ^id, {:failed, {:program_version_mismatch, "v1", "v2"}}}
+
+      answer(call, "reply 2")
+      assert_receive {:sturdy, ^current, ^id, {:continued, 3, _state}}
+      refute_received {:sturdy, ^current, ^id, :fenced}
+    end
+
+    test "reports a selection the segment's end followed as made", ctx do
+      id = ctx.id
+
+      finish_segment = fn
+        [%{"type" => "next_version"}] ->
+          answer(ctx.call, "reply 1")
+          assert_receive {:sturdy, _, ^id, {:continued, 2, _state}}
+
+        _records ->
+          :ok
+      end
+
+      store = {Sturdy.HookStore, {ctx.memory, %{append: finish_segment}}}
+      options = Keyword.put(options(ctx, :rounds, %{round: 1, last: 3}), :store, store)
+      {:ok, preview} = Sturdy.preview(Keyword.put(options, :program_version, "v2"))
+
+      assert :ok = Sturdy.select_next_version(preview)
+      assert_receive {:sturdy, _, ^id, {:next_version, "v2"}}
+      assert :ok = Sturdy.select_next_version(%{preview | store: ctx.store})
+    end
+  end
+
   test "a worker whose next segment another worker finished stops without running it", ctx do
     id = ctx.id
     test = self()
@@ -348,6 +512,11 @@ defmodule Sturdy.SegmentTest do
     send(first, :go)
     assert_receive {:sturdy, ^first, ^id, {:returned, ["reply 1", "reply 2"]}}
     refute_receive {:segment_started, 2}, 100
+  end
+
+  defp preview_version(ctx, version) do
+    options = options(ctx, :rounds, %{round: 1, last: 3})
+    Sturdy.preview(Keyword.put(options, :program_version, version))
   end
 
   defp preview(ctx, program, preview_opts \\ [from: 1]) do

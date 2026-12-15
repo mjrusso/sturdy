@@ -6,15 +6,15 @@ defmodule Sturdy.Preview do
   effects that bypass `Sturdy.Program`, such as writing a file under
   `Sturdy.Runtime.Process`.
 
-  `run_id` and `program_version` identify the edit. `current` is the
-  number of the run's current segment when the preview loaded the
-  journal. `segments` holds a `Sturdy.Preview.Segment` report for each
-  segment previewed, in order. The `store` and `cursor` fields are
-  internal.
+  `run_id` identifies the run and `program_version` names the replacement.
+  `current` is the segment number when the preview read the journal.
+  `segments` lists the `Sturdy.Preview.Segment` reports in order, with the
+  current segment last. The `store`, `cursor`, and `selection` fields are internal.
 
-  Pass the report to `Sturdy.commit_edit/1` to run the new code in the
-  current segment. The current segment's report, always the last, is the
-  check that the new code accepts the current segment's input.
+  Review the last report in `segments` before choosing when to apply
+  the change. `Sturdy.commit_edit/1` selects the replacement for the
+  current segment. `Sturdy.select_next_version/1` schedules the change
+  for the next segment.
 
   ## Earlier segments
 
@@ -54,6 +54,7 @@ defmodule Sturdy.Preview do
   alias Sturdy.Branches
   alias Sturdy.Callback
   alias Sturdy.Journal
+  alias Sturdy.Journal.Selection
   alias Sturdy.Preview.Segment
   alias Sturdy.Replay
   alias Sturdy.Store
@@ -66,16 +67,18 @@ defmodule Sturdy.Preview do
           diverges_at: pos_integer() | nil,
           unknown_at: pos_integer() | nil,
           store: Store.t(),
-          cursor: term()
+          cursor: term(),
+          selection: term()
         }
 
-  @derive {Inspect, except: [:store, :cursor]}
+  @derive {Inspect, except: [:store, :cursor, :selection]}
   defstruct [
     :run_id,
     :program_version,
     :current,
     :store,
     :cursor,
+    :selection,
     segments: [],
     diverges_at: nil,
     unknown_at: nil
@@ -119,7 +122,8 @@ defmodule Sturdy.Preview do
          diverges_at: first_segment(reports, &differs?/1),
          unknown_at: first_segment(reports, &unknown?/1),
          store: Keyword.fetch!(options, :store),
-         cursor: cursor
+         cursor: cursor,
+         selection: Selection.request(current)
        }}
     end
   end

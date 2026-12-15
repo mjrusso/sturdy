@@ -41,6 +41,17 @@ defmodule Sturdy.Journal.Record do
   def start(version, input),
     do: %{"type" => "start", "program_version" => version, "input" => input}
 
+  def next_version(segment, generation, version, id, replaces) do
+    %{
+      "type" => "next_version",
+      "segment" => segment,
+      "generation" => generation,
+      "program_version" => version,
+      "id" => id,
+      "replaces" => replaces
+    }
+  end
+
   def valid_program_version?(version), do: string?(version) and version != ""
 
   # For a version a host passes in, checked before it's written.
@@ -54,6 +65,13 @@ defmodule Sturdy.Journal.Record do
 
   def segment!(%{"type" => type}),
     do: raise(InvalidRecord, "#{type} record has invalid segment")
+
+  def validate_next_version!(record) do
+    segment!(record)
+
+    unless valid_program_version?(record["program_version"]) and is_binary(record["id"]),
+      do: raise(InvalidRecord, "invalid next_version record")
+  end
 
   def key!(%{"key" => key}) when is_binary(key), do: key
   def key!(%{"type" => type}), do: raise(InvalidRecord, "invalid #{type} record")

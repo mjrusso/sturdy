@@ -257,10 +257,10 @@ inserting or reordering items in an edit.
 
 ### Run a long-running loop
 
-A program that works in rounds, such as a review cycle or a polling loop,
-grows its journal with every round, and every attempt replays every
-earlier round. End each round with
-[`continue_as_new/1`][program-api] instead of looping:
+If a review process loops through ten drafts, a restart in round ten
+replays the first nine rounds too. Use [`continue_as_new/1`][program-api]
+to give each round its own segment. Then a restart replays only the
+current round.
 
 ```elixir
 defmodule Review do
@@ -280,16 +280,19 @@ defmodule Review do
 end
 ```
 
-`continue_as_new/1` ends the current segment and starts the next one,
-which calls `Review.run/1` with the new state. The worker keeps its claim
-and sends `{:continued, segment, state}` to its owner. The next segment
-replays nothing from earlier segments.
+When a reviewer revises the draft, the worker calls `Review.run/1` again
+with the revised text and the next round number. It sends
+`{:continued, segment, state}` to its owner. If the next segment uses a
+different program version, the worker stops so the host can start its
+replacement.
 
-Call it from the program's main process, not from a `parallel_map/2`
-branch. Signals that arrived and weren't taken carry over to the next
-segment, in the order they arrived. Calls, outcomes, deadlines, and
-`exclusive:` reservations don't. The next segment can make the same
-requests as the last one: a call key is unique only within its segment.
+Only the program's main process can call `continue_as_new/1`. Calling it
+from a `parallel_map/2` branch raises `ArgumentError`.
+
+Buffered signals carry over in journal order. Each segment starts with
+its own calls, outcomes, deadlines, and `exclusive:` reservations.
+The journal still contains the records from earlier segments.
+
 Read an earlier segment with `Sturdy.journal(store, run_id, segment: n)`.
 
 ## Integrate Sturdy
@@ -353,14 +356,17 @@ starting a supervised worker.
 | Event | Meaning |
 | --- | --- |
 | `{:waiting, calls}` | Every unfinished branch is waiting for an outcome. The event lists the calls that blocked progress at that moment. |
-| `{:continued, segment, state}` | The program called `continue_as_new/1`, and the run started `segment` with `state`. The worker keeps running. |
+| `{:continued, segment, state}` | The program called `continue_as_new/1`, and the run started `segment` with `state`. The worker keeps running unless `{:next_version, version}` follows. |
+| `{:next_version, version}` | Another version was selected for the segment that just started. Start a worker with that version. |
 | `{:returned, value}` | The run has a recorded return value. |
 | `{:failed, reason}` | The worker encountered a failure. |
 | `:fenced` | A later claim or edit took over the run. |
 
-The worker exits after a return, a failure, or a fencing event. Monitor it
-and wait for `:DOWN` before starting a replacement on the same node. Use
-the waiting event to see what's blocking the current attempt.
+The worker exits after `{:next_version, version}`, a return, a failure, or
+a fencing event. Monitor it and wait for `:DOWN` before starting a
+replacement on the same node.
+
+Use the waiting event to see what's blocking the current attempt.
 `Sturdy.Journal.pending/1` lists every call without an outcome, including
 calls from code before an edit that the current program no longer reaches.
 
@@ -436,7 +442,9 @@ timeout:
 
 ## Preview and apply an edit
 
-Editing requires a store that implements `commit_edit/4`.
+To replace the code in the current segment, your store must implement
+`commit_edit/4`. Any store can [schedule a change for the next
+segment](#change-the-code-for-the-next-segment).
 
 1. **Stop the worker if it's still running.** Wait for it to exit before
    starting a replacement. You can edit a run that's waiting or one that
@@ -512,6 +520,33 @@ when the new code makes a request the run never sent. The preview's
 `diverges_at` and `unknown_at` name the first segment of each kind.
 
 Each segment starts its own runtime, so on a long run pass a later `from:`.
+
+### Change the code for the next segment
+
+To let the current round finish with its existing code, pass a preview
+to `Sturdy.select_next_version/1` while the worker runs. When the program
+calls `continue_as_new/1` and the version changes, the worker sends
+`{:continued, segment, state}` followed by `{:next_version, version}` and
+stops. Wait for it to exit, then start a worker with the selected version.
+
+The preview uses the current segment's input. Check that the replacement
+also accepts the state the current code may pass to `continue_as_new/1`.
+
+```elixir
+{:ok, %{segments: [current]} = preview} = Sturdy.preview(options_for_v2)
+{:waiting, _calls} = current.outcome
+:ok = Sturdy.select_next_version(preview)
+```
+
+If another selection or edit took effect after the preview, the request
+returns `{:error, :stale_selection}`. If the run moved to the next segment,
+it returns `{:error, :segment_ended}`. Preview again in either case.
+After a storage error, you can safely retry with the same preview.
+
+Read `Sturdy.Journal.next_version(journal)` to see which version would
+start the next segment. To cancel a pending selection, preview the
+current version again and select it for the next segment. Committing
+an edit to the current segment also cancels the selection.
 
 ## Run a program in a Kettlecorn sandbox
 

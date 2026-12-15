@@ -9,12 +9,14 @@ defmodule Sturdy do
   Start a worker with `Sturdy.Worker.start_link/1` and use `Sturdy.Program` for
   durable calls inside the program. The host supplies a `Sturdy.Store` and
   chooses a `Sturdy.Runtime`. Use `journal/3` to read a run, and
-  `preview/2` with `commit_edit/1` to replace a run's code.
+  `preview/2` with `commit_edit/1` or `select_next_version/1` to replace
+  a run's code.
   """
 
   alias Sturdy.Call
   alias Sturdy.Journal
   alias Sturdy.Journal.Record
+  alias Sturdy.Journal.Selection
   alias Sturdy.Key
   alias Sturdy.Preview
   alias Sturdy.Worker
@@ -178,36 +180,35 @@ defmodule Sturdy do
   end
 
   @doc """
-  Runs replacement code against a copy of the run's journal and returns a
-  `Sturdy.Preview` report, with a `Sturdy.Preview.Segment` for each segment
-  it ran. The preview leaves the stored journal unchanged
-  and skips handler dispatch. Under `Sturdy.Runtime.Process`, direct I/O
-  in the program can still have side effects. Pass the report to
-  `commit_edit/1` to apply the edit.
+  Runs replacement code against a copy of the journal. The returned
+  `Sturdy.Preview` contains a `Sturdy.Preview.Segment` for each segment
+  previewed. Review the report before passing it to `commit_edit/1`
+  or `select_next_version/1`.
 
-  Takes the worker's options (see `Sturdy.Worker`), so one list can preview
-  the edit, then start the replacement worker after the commit. It uses
-  `:run_id`, `:store`, `:entry`, `:runtime`, `:input`, and
-  `:program_version`, the version of the replacement code. The preview
-  uses each segment's recorded input. Sturdy checks a supplied `:input`
-  only while the first segment is unfinished. A mismatch returns
+  The preview leaves the stored journal unchanged and skips handler
+  dispatch. Under `Sturdy.Runtime.Process`, direct I/O in the program
+  can still have side effects.
+
+  Pass the options you would use to start the replacement worker (see
+  `Sturdy.Worker`). Set `:program_version` to the replacement's label.
+  The preview ignores worker-only options such as `:handler` and `:owner`.
+
+  Each segment uses its recorded input. Before the first worker starts,
+  the preview uses `:input`, which defaults to `nil`. While the first
+  segment is unfinished, supplying a different input returns
   `{:error, {:input_mismatch, supplied, recorded}}`.
-  Options that only affect a running worker, such as `:handler`
-  and `:owner`, are ignored. Unknown options and a missing required option
-  raise `ArgumentError`.
 
-  `preview_opts` takes:
+  The second argument accepts two options.
 
-    * `timeout:`, a non-negative integer in milliseconds or `:infinity`,
-      for each segment. The default is 30 seconds, starting when the
-      segment's preview starts. The preview checks the deadline while
+    * `from:` defaults to the current segment. Pass a positive segment
+      number to preview that segment and each one through the current
+      segment, in order. Each starts a fresh runtime. A number beyond
+      the current segment returns `{:error, :unknown_segment}`.
+    * `timeout:` sets a separate time limit for each segment. Pass a
+      non-negative integer in milliseconds or `:infinity`.
+      The default is 30 seconds. The preview checks the deadline while
       waiting for program events. Slow runtime callbacks, including
       cleanup, can delay the return.
-    * `from:`, the first segment to preview. The preview runs every
-      segment from it to the current one, which is the default and the
-      last report. Each segment starts its own runtime, and they run one
-      after another. A segment the run hasn't reached returns
-      `{:error, :unknown_segment}`.
 
   Invalid options raise `ArgumentError`.
 
@@ -218,11 +219,12 @@ defmodule Sturdy do
 
   @doc """
   Commits the preview's `:program_version` label for the current segment
-  if its journal cursor still matches the journal head.
+  if its journal cursor still matches the journal head. It cancels a
+  version selected with `select_next_version/1`.
 
-  This function doesn't check the current segment's outcome, so review it
-  before you pass the preview in. Give each version of the code an
-  immutable label.
+  Review the last report in `preview.segments` first. You can commit
+  even if the preview raised or crashed. Give each version of the code
+  an immutable label.
 
   Stop the run's worker before calling this. The commit fences journal writes
   from earlier claims. An earlier worker reports `:fenced` and stops when it
@@ -238,20 +240,55 @@ defmodule Sturdy do
   the journal has no input yet, so start the first worker with the same
   `:input` the preview used. Sturdy can't check it.
 
-  Returns `{:error, :same_program_version}` if the run already selects the
-  preview's `:program_version`, `{:error, :already_returned}` if the run
-  has returned,
-  `{:error, :unsupported}` if the store doesn't implement
-  `c:Sturdy.Store.commit_edit/4`, `{:error, {:journal, message}}` for
-  invalid journal metadata, and `{:error, :invalid_edit_result}` if the
-  store's `commit_edit/4` returns something other than `:ok` or
-  `{:error, reason}`. A storage error is returned as `{:error, reason}` and
-  can leave the commit status unknown.
+  The following errors also return `{:error, reason}`.
+
+    * `:same_program_version` if the current segment already uses this version.
+    * `:already_returned` if the run has returned.
+    * `:unsupported` if the store doesn't implement `c:Sturdy.Store.commit_edit/4`.
+    * `{:journal, message}` for invalid journal metadata.
+    * `:invalid_edit_result` if the store's `commit_edit/4` returns a value
+      other than `:ok` or `{:error, reason}`.
+
+  After a storage error, check the journal to see whether the edit took effect.
   """
   @spec commit_edit(Preview.t()) :: :ok | {:error, term()}
   def commit_edit(%Preview{store: store, run_id: run_id} = preview) do
     with :ok <- Store.commit_edit(store, run_id, preview.cursor, preview.program_version),
          do: notify_workers(store, run_id)
+  end
+
+  @doc """
+  Selects the preview's `:program_version` for the next segment. The
+  current worker keeps running. Read `Sturdy.Journal.next_version/1` to
+  check the selection. To cancel it, preview the current version and
+  select it again. This works on stores without edit support.
+
+  If the version changes at `Sturdy.Program.continue_as_new/1`, the worker
+  sends `{:continued, segment, state}` and then `{:next_version, version}`
+  to its owner. Wait for the worker to exit before starting its replacement.
+
+  The preview runs the replacement with the current segment's recorded
+  input. The next segment may receive different state. Check that the
+  replacement accepts the state the current code can pass to
+  `Sturdy.Program.continue_as_new/1`.
+
+  Returns `:ok` on success or `{:error, reason}` on failure.
+
+    * `:stale_selection` means another selection or edit took effect
+      after the preview. Preview again.
+    * `:segment_ended` means the run moved to another segment. Preview
+      that segment before selecting a version.
+    * `:same_program_version` means the next segment would already start
+      with this version.
+    * `:already_returned` means the run has returned.
+
+  Retrying with the same preview returns the original decision, even if
+  the run has moved on. After a storage error, retry that preview. An empty
+  or invalid version label raises `ArgumentError` before any write.
+  """
+  @spec select_next_version(Preview.t()) :: :ok | {:error, term()}
+  def select_next_version(%Preview{store: store, run_id: run_id} = preview) do
+    Selection.select(store, run_id, preview.selection, preview.program_version)
   end
 
   defp deps!(opts), do: opts |> Keyword.validate!(deps: []) |> Keyword.fetch!(:deps)

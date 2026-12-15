@@ -39,11 +39,22 @@ defmodule Sturdy.StoreContract do
     assert payloads(all) == Enum.map(1..5, &record/1)
 
     # A start record and a segment boundary advance the program selection
-    # generation.
+    # generation, and a selection for the next segment doesn't.
     start_record = %{"type" => "start", "program_version" => "v1", "input" => nil}
     continued = %{"type" => "continued", "segment" => 2, "state" => nil}
     assert {:ok, epoch} = adapter.append(config, run, [start_record], last_epoch)
     assert {:ok, _epoch} = adapter.append(config, run, [continued], epoch)
+
+    next_version = %{
+      "type" => "next_version",
+      "segment" => 2,
+      "generation" => 2,
+      "program_version" => "v3",
+      "id" => "selection",
+      "replaces" => nil
+    }
+
+    assert {:ok, nil} = adapter.append(config, run, [next_version], nil)
     assert {:error, :stale_selection} = adapter.claim(config, run, 1)
     assert {:ok, last_epoch} = adapter.claim(config, run, 2)
 

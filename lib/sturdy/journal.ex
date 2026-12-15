@@ -27,8 +27,10 @@ defmodule Sturdy.Journal do
   repeat across segments. The fold ignores such a record unless it belongs
   to the current segment.
 
-  Buffered signals, signal IDs, and the program version carry over to the
-  next segment. Calls, outcomes, waits, and reservations don't carry over.
+  Buffered signals and signal IDs carry over to the next segment, which
+  runs the version selected for it with a `next_version` record, or else
+  the current version. Calls, outcomes, waits, and reservations don't
+  carry over.
 
   ## Record types
 
@@ -54,13 +56,23 @@ defmodule Sturdy.Journal do
     * `start`: `program_version` and `input`, written by the first worker
       to claim the run. The first `start` record sets the input, and sets
       the version if no `edit` record set one first.
-    * `edit`: selects a replacement `program_version`.
+    * `edit`: selects a replacement `program_version` and cancels a
+      pending `next_version` selection.
     * `wait_resumed`: `key`, appended when edited code reaches a wait the
       edit suspended.
     * `continued`: `segment`, the number of the segment it starts, and
       `state`, that segment's input. The fold ignores one whose `segment`
       doesn't follow the current segment's, apart from the generation
       below.
+    * `next_version`, appended from outside the run: `segment`,
+      `generation`, `program_version`, `id`, and `replaces`. Selects the
+      version the next segment starts with. The fold ignores it unless
+      `segment` is the current segment, `generation` is the generation
+      below, `replaces` is the `id` of the current
+      selection, or `null` if there is none, and `program_version` differs
+      from the version the next segment would start with. Only the first
+      record with a given `id` counts.
+
   Every `start`, `edit`, and `continued` record before the first
   `returned` advances the run's
   [program selection generation](Sturdy.Store.html#module-program-selection-generation),
@@ -86,6 +98,7 @@ defmodule Sturdy.Journal do
 
   alias Sturdy.Call
   alias Sturdy.Journal.Record
+  alias Sturdy.Journal.Selection
   alias Sturdy.Key
 
   defmodule InvalidRecord do
@@ -119,6 +132,7 @@ defmodule Sturdy.Journal do
           program_version: String.t() | nil,
           input: Sturdy.Runtime.json_value() | :unrecorded,
           selection_generation: non_neg_integer(),
+          selection: {String.t(), String.t()} | nil,
           ended:
             {:continued, Sturdy.Runtime.json_value()}
             | {:returned, Sturdy.Runtime.json_value()}
@@ -141,6 +155,7 @@ defmodule Sturdy.Journal do
             program_version: nil,
             input: :unrecorded,
             selection_generation: 0,
+            selection: nil,
             ended: nil,
             unused_calls: nil
 
@@ -401,6 +416,19 @@ defmodule Sturdy.Journal do
   @doc false
   def project_call(journal, fields), do: elem(reserve_call(journal, fields), 0)
 
+  @doc """
+  Returns the version selected for the start of the next segment.
+  Without a pending selection, the current version carries over.
+  Returns `nil` before a version is set or after the run returns.
+
+  For a finished segment, this is the version at the boundary. Later
+  edits to the next segment don't change it.
+  """
+  @spec next_version(t()) :: String.t() | nil
+  def next_version(%{ended: {:returned, _}}), do: nil
+  def next_version(%{selection: {version, _id}}), do: version
+  def next_version(journal), do: journal.program_version
+
   @doc false
   def preview_snapshot(journal), do: suspend_waits(%{journal | ended: nil})
 
@@ -446,7 +474,20 @@ defmodule Sturdy.Journal do
       do: raise(InvalidRecord, "edit record has invalid program_version")
 
     journal = suspend_waits(journal)
-    {put_version(journal, version), nil}
+    {%{put_version(journal, version) | selection: nil}, nil}
+  end
+
+  defp fold_type(journal, %{"type" => "next_version"} = record) do
+    Record.validate_next_version!(record)
+    %{"program_version" => version, "id" => id} = record
+
+    # A retry repeats a record's ID and needs no special case here: the
+    # repeat is always rejected, because a selection or a selecting record
+    # since the first makes it stale, and otherwise it meets the same state.
+    case Selection.decide(journal, record) do
+      :selected -> {%{journal | selection: {version, id}}, nil}
+      _rejected -> {journal, nil}
+    end
   end
 
   defp fold_type(journal, %{"type" => "start"} = record) do
@@ -568,7 +609,7 @@ defmodule Sturdy.Journal do
 
     %__MODULE__{segment: record["segment"], input: record["state"]}
     |> Map.merge(carried)
-    |> put_version(journal.program_version)
+    |> put_version(next_version(journal))
   end
 
   defp put_version(journal, nil), do: journal

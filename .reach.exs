@@ -17,6 +17,7 @@ program = ["Sturdy.Program", "Sturdy.Runtime", "Sturdy.Runtime.Program", "Sturdy
       "Sturdy.Journal",
       "Sturdy.Journal.InvalidRecord",
       "Sturdy.Journal.Record",
+      "Sturdy.Journal.Selection",
       "Sturdy.Preview",
       "Sturdy.Preview.Segment",
       "Sturdy.Replay",

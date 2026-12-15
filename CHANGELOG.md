@@ -26,7 +26,8 @@ the top and reusing recorded outcomes for matching calls.
 - Hosts can preview replacement code against a run's journal and commit a
   new version on stores that implement `commit_edit/4`. The preview reports
   which calls blocked replay and includes the outcomes of calls it could
-  resolve.
+  resolve. `Sturdy.select_next_version/1` commits a preview for the next
+  segment without stopping the current one.
 - Hosts can read a recorded call's absolute deadline with
   `Sturdy.Call.deadline/1` when scheduling stopped workers.
 - Applications supply their own storage and handlers. Sturdy includes an

@@ -55,7 +55,11 @@ defmodule Sturdy.Worker do
       [When the program waits](#module-when-the-program-waits).
     * `{:continued, segment, state}`: the program called
       `Sturdy.Program.continue_as_new/1`, and the run started segment
-      `segment` with `state` as its input. The worker keeps running.
+      `segment` with `state` as its input. The worker keeps running, unless
+      it sends `{:next_version, version}` next.
+    * `{:next_version, version}`: `Sturdy.select_next_version/1` selected
+      another version for the segment that just started. The worker
+      stops. Start a worker with that version to run the segment.
     * `{:returned, value}`: the program returned `value`, now or in an
       earlier attempt. The worker stops.
     * `{:failed, reason}`: the worker encountered a failure and stops. See
@@ -161,6 +165,7 @@ defmodule Sturdy.Worker do
   @type event ::
           {:waiting, [Sturdy.Call.t()]}
           | {:continued, pos_integer(), Sturdy.Runtime.json_value()}
+          | {:next_version, String.t()}
           | {:returned, Sturdy.Runtime.json_value()}
           | {:failed, failure()}
           | :fenced
@@ -456,7 +461,10 @@ defmodule Sturdy.Worker do
 
     with {:ok, state} <- append(state, [Record.continued(segment, input)]) do
       tell(state, {:continued, segment, input})
-      start_attempt(state)
+
+      if state.journal.program_version == state.program_version,
+        do: start_attempt(state),
+        else: {:stop, {:next_version, state.journal.program_version}, state}
     end
   end
 
