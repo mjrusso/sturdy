@@ -150,11 +150,11 @@ end
 
 options = Keyword.merge(options, entry: {FixedPurchase, :run}, program_version: "v2")
 
-{:ok, preview} = Sturdy.preview_edit(options)
-{:returned, "notebook at $12: approved"} = preview.outcome
-[] = preview.new_calls
-IO.inspect(preview.outcome, label: "outcome")
-IO.inspect(preview.new_calls, label: "new_calls")
+{:ok, %{segments: [current]} = preview} = Sturdy.preview(options)
+{:returned, "notebook at $12: approved"} = current.outcome
+[] = current.new_calls
+IO.inspect(current.outcome, label: "outcome")
+IO.inspect(current.new_calls, label: "new_calls")
 :ok = Sturdy.commit_edit(preview)
 
 {:ok, replacement} = Sturdy.Worker.start_link(options)
@@ -443,21 +443,22 @@ Editing requires a store that implements `commit_edit/4`.
    failed.
 2. **Preview the replacement.** Give the replacement code an immutable
    `program_version:` label. Pass the options you plan to use for the new
-   worker to `Sturdy.preview_edit/1`. Sturdy runs the replacement against a
+   worker to `Sturdy.preview/2`. Sturdy runs the replacement against a
    journal snapshot, skips handler dispatch, and stops each branch at its
    first unresolved call. Direct I/O in a Process runtime program can
    still have side effects during the preview.
-3. **Review the result.** Check `preview.outcome` for a return, failure, or
-   `{:waiting, calls}`. Use `reused` and `new_calls` to see which outcomes
-   carried over and which requests are new. The preview uses outcomes and
-   signals from the snapshot. A live worker can go further when a new
-   outcome arrives or it records a timeout. See [`Sturdy.Preview`][preview-api].
-4. **Commit the preview.** `Sturdy.commit_edit/1` doesn't check the
-   preview's outcome, so review it before you pass the preview in. The
-   store checks the journal cursor, selects the new version, and fences
-   earlier worker claims in one operation. If the journal has advanced
-   since the preview, the commit returns `{:error, :stale_preview}`. Run
-   and review a fresh preview before retrying.
+3. **Review the result.** `preview.segments` ends with the report for the
+   current segment. Check its `outcome` for a return, a failure,
+   `{:continued, state}`, or `{:waiting, calls}`. Use `reused` and `new_calls`
+   to see which outcomes carried over and which requests are new. The
+   preview uses outcomes and signals from the snapshot. A live worker
+   can go further when a new outcome arrives or it records a timeout.
+   See [`Sturdy.Preview`][preview-api].
+4. **Commit the preview.** `Sturdy.commit_edit/1` accepts any preview
+   outcome. The store checks the journal cursor, selects the new version,
+   and fences earlier workers in one operation. If the journal has changed,
+   the commit returns `{:error, :stale_preview}`. Preview again and review
+   the new result before retrying.
 5. **Resume the run.** Start a worker with the code and runtime settings
    you previewed. If a later edit selected a different version,
    resume with the version in the journal.
@@ -494,6 +495,23 @@ committing an edit that changes the order.
   `{:raised, message}`.
 
 See [`Sturdy.Journal`][journal-api] for the record format.
+
+### Preview earlier segments
+
+For a program that [continues as new](#run-a-long-running-loop), pass
+`from: 1` to `Sturdy.preview/2` to also see what the replacement would
+have done in earlier rounds. Each segment runs separately from its
+recorded input, against a copy of its own journal, and uses only the
+outcomes the run recorded. The preview runs every segment from `from:` to
+the current one.
+
+Each `Sturdy.Preview.Segment` report has an `ending` that compares the
+new code with the recorded round: `:same`, a known difference such as
+`{:different_state, state}`, or an unknown ending such as `:not_reached`
+when the new code makes a request the run never sent. The preview's
+`diverges_at` and `unknown_at` name the first segment of each kind.
+
+Each segment starts its own runtime, so on a long run pass a later `from:`.
 
 ## Run a program in a Kettlecorn sandbox
 

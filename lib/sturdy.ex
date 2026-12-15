@@ -9,7 +9,7 @@ defmodule Sturdy do
   Start a worker with `Sturdy.Worker.start_link/1` and use `Sturdy.Program` for
   durable calls inside the program. The host supplies a `Sturdy.Store` and
   chooses a `Sturdy.Runtime`. Use `journal/3` to read a run, and
-  `preview_edit/1` with `commit_edit/1` to replace a run's code.
+  `preview/2` with `commit_edit/1` to replace a run's code.
   """
 
   alias Sturdy.Call
@@ -179,7 +179,8 @@ defmodule Sturdy do
 
   @doc """
   Runs replacement code against a copy of the run's journal and returns a
-  `Sturdy.Preview` report. The preview leaves the stored journal unchanged
+  `Sturdy.Preview` report, with a `Sturdy.Preview.Segment` for each segment
+  it ran. The preview leaves the stored journal unchanged
   and skips handler dispatch. Under `Sturdy.Runtime.Process`, direct I/O
   in the program can still have side effects. Pass the report to
   `commit_edit/1` to apply the edit.
@@ -195,23 +196,33 @@ defmodule Sturdy do
   and `:owner`, are ignored. Unknown options and a missing required option
   raise `ArgumentError`.
 
-  `preview_opts` takes `timeout:`, a non-negative integer in milliseconds
-  or `:infinity`. An invalid timeout raises `ArgumentError`. The default is
-  30 seconds, starting after the journal loads. The preview checks the
-  deadline while waiting for program events. Slow runtime callbacks,
-  including cleanup, can delay the return.
+  `preview_opts` takes:
+
+    * `timeout:`, a non-negative integer in milliseconds or `:infinity`,
+      for each segment. The default is 30 seconds, starting when the
+      segment's preview starts. The preview checks the deadline while
+      waiting for program events. Slow runtime callbacks, including
+      cleanup, can delay the return.
+    * `from:`, the first segment to preview. The preview runs every
+      segment from it to the current one, which is the default and the
+      last report. Each segment starts its own runtime, and they run one
+      after another. A segment the run hasn't reached returns
+      `{:error, :unknown_segment}`.
+
+  Invalid options raise `ArgumentError`.
 
   See `Sturdy.Preview` for the report and for the errors a preview returns.
   """
-  @spec preview_edit(keyword(), keyword()) :: Preview.result()
-  def preview_edit(options, preview_opts \\ []), do: Preview.run(options, preview_opts)
+  @spec preview(keyword(), keyword()) :: Preview.result()
+  def preview(options, preview_opts \\ []), do: Preview.run(options, preview_opts)
 
   @doc """
-  Commits the preview's `:program_version` label if its journal cursor
-  still matches the journal head.
+  Commits the preview's `:program_version` label for the current segment
+  if its journal cursor still matches the journal head.
 
-  This function doesn't check `preview.outcome`, so review it before you
-  pass the preview in. Give each version of the code an immutable label.
+  This function doesn't check the current segment's outcome, so review it
+  before you pass the preview in. Give each version of the code an
+  immutable label.
 
   Stop the run's worker before calling this. The commit fences journal writes
   from earlier claims. An earlier worker reports `:fenced` and stops when it

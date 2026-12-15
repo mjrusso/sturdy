@@ -14,11 +14,25 @@ defmodule Sturdy.SegmentTest do
   # One review per round, with the same request each round.
   def rounds(input), do: round(input, %{"agent" => "reviewer"}, & &1)
 
+  # Edits of `rounds/1`: a different request, a state that changes from
+  # round 3, a raise when building round 2's state, and a renamed key.
+  def strict_rounds(input), do: round(input, %{"agent" => "reviewer", "strict" => true}, & &1)
+
+  def marked_rounds(input),
+    do: round(input, %{"agent" => "reviewer"}, &if(&1["round"] > 2, do: mark(&1), else: &1))
+
+  def failing_rounds(input),
+    do: round(input, %{"agent" => "reviewer"}, &if(&1["round"] == 2, do: raise("no"), else: &1))
+
+  def renamed_rounds(%{"turn" => _turn} = input), do: rounds(input)
+
   # `rounds/1`, telling the test each time a segment starts.
   def counted_rounds(input) do
     send(Sturdy.TestProcess.whereis(input["test"]), {:segment_started, input["round"]})
     rounds(input)
   end
+
+  defp mark(state), do: Map.put(state, "marked", true)
 
   defp round(%{"round" => round, "last" => last} = input, request, next) do
     {:ok, reply} = call("prompt", request)
@@ -196,8 +210,8 @@ defmodule Sturdy.SegmentTest do
 
   test "a preview runs the current segment from its input and ends where it continues",
        ctx do
-    assert {:ok, %Sturdy.Preview{outcome: {:continued, %{"round" => 2}}}} =
-             Sturdy.preview_edit(options(ctx, :continue_now, %{}))
+    assert {:ok, %Sturdy.Preview{segments: [%{outcome: {:continued, %{"round" => 2}}}]}} =
+             Sturdy.preview(options(ctx, :continue_now, %{}))
 
     assert {:ok, [], _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
 
@@ -207,8 +221,8 @@ defmodule Sturdy.SegmentTest do
     assert_dispatched()
 
     options = options(ctx, :rounds, %{}) |> Keyword.delete(:input)
-    assert {:ok, preview} = Sturdy.preview_edit(options)
-    assert {:waiting, [%Sturdy.Call{segment: 2}]} = preview.outcome
+    assert {:ok, preview} = Sturdy.preview(options)
+    assert [%{outcome: {:waiting, [%Sturdy.Call{segment: 2}]}}] = preview.segments
   end
 
   defp options(ctx, program, input) do
@@ -236,6 +250,73 @@ defmodule Sturdy.SegmentTest do
   defp answer(call, value) do
     :ok = Sturdy.complete(call, {:ok, value})
     call
+  end
+
+  test "a preview compares a returned segment's value with the recorded one", ctx do
+    id = ctx.id
+    start(ctx, :rounds, %{round: 1, last: 2})
+    for round <- 1..2, do: answer(assert_dispatched(), "reply #{round}")
+    assert_receive {:sturdy, _, ^id, {:returned, _value}}
+
+    assert {:ok, preview} = preview(ctx, :rounds)
+    assert [:same, :same] = Enum.map(preview.segments, & &1.ending)
+    assert %{diverges_at: nil, unknown_at: nil} = preview
+  end
+
+  describe "a preview of earlier segments" do
+    setup ctx do
+      start(ctx, :rounds, %{round: 1, last: 3})
+      for round <- 1..2, do: answer(assert_dispatched(), "reply #{round}")
+      assert_dispatched()
+      :ok = stop_supervised(ctx.id)
+    end
+
+    test "reports a changed request and the recorded one it didn't reach in each round",
+         ctx do
+      assert {:ok, preview} = preview(ctx, :strict_rounds)
+      assert %{current: 3, unknown_at: 1, diverges_at: nil} = preview
+
+      for {report, round} <- Enum.zip(preview.segments, 1..3) do
+        assert %{recorded: %{segment: ^round}, reused: []} = report
+        assert [%{args: %{"strict" => true}}] = report.new_calls
+        assert [recorded] = report.not_reached
+        assert recorded.outcome == if(round < 3, do: {:ok, "reply #{round}"})
+        assert report.ending == if(round < 3, do: :not_reached, else: :current)
+      end
+
+      assert :ok = Sturdy.commit_edit(preview)
+    end
+
+    test "names the first segment the new code ends with a different state", ctx do
+      assert {:ok, preview} = preview(ctx, :marked_rounds)
+      assert %{diverges_at: 2, unknown_at: nil} = preview
+
+      assert [:same, {:different_state, %{"marked" => true, "round" => 3}}, :current] =
+               Enum.map(preview.segments, & &1.ending)
+
+      assert Enum.all?(preview.segments, &(&1.new_calls == [] and &1.not_reached == []))
+    end
+
+    test "counts a raise on recorded outcomes as a known difference", ctx do
+      assert {:ok, %{diverges_at: 1, unknown_at: nil} = preview} =
+               preview(ctx, :failing_rounds)
+
+      assert [{:raised, message}, :same, :current] = Enum.map(preview.segments, & &1.ending)
+      assert message =~ "no"
+    end
+
+    test "runs the segments from from: to the current one", ctx do
+      assert {:ok, preview} = preview(ctx, :marked_rounds, from: 2)
+      assert [%{segment: 2}, %{segment: 3}] = Enum.map(preview.segments, & &1.recorded)
+      assert {:error, :unknown_segment} = preview(ctx, :marked_rounds, from: 4)
+    end
+
+    test "runs the current segment only by default, and shows when its input doesn't fit",
+         ctx do
+      assert {:ok, %{segments: [current]}} = preview(ctx, :renamed_rounds, [])
+      assert %{recorded: %{segment: 3}, outcome: {:raised, message}} = current
+      assert message =~ "FunctionClauseError"
+    end
   end
 
   test "a worker whose next segment another worker finished stops without running it", ctx do
@@ -268,4 +349,11 @@ defmodule Sturdy.SegmentTest do
     assert_receive {:sturdy, ^first, ^id, {:returned, ["reply 1", "reply 2"]}}
     refute_receive {:segment_started, 2}, 100
   end
+
+  defp preview(ctx, program, preview_opts \\ [from: 1]) do
+    Sturdy.preview(edit_options(ctx, program), preview_opts)
+  end
+
+  defp edit_options(ctx, program),
+    do: Keyword.put(options(ctx, program, %{}), :program_version, "v2")
 end

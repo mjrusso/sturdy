@@ -36,7 +36,7 @@ defmodule Sturdy.ReplayTest do
   test "a saved journal shows which calls a proposed edit reuses or starts", ctx do
     {:ok, nil} = Store.append(ctx.store, "review", ctx.records, nil)
 
-    assert {:ok, unchanged} = preview(ctx.store, "Review: ", "infinity")
+    assert {:ok, %{segments: [unchanged]}} = preview(ctx.store, "Review: ", "infinity")
 
     assert Enum.map(unchanged.reused, & &1.args["agent"]) ==
              ["coder", "first_reviewer", "second_reviewer"]
@@ -48,7 +48,7 @@ defmodule Sturdy.ReplayTest do
 
     assert unchanged.outcome == {:waiting, [wait]}
 
-    assert {:ok, edited} = preview(ctx.store, "Review strictly: ", "infinity")
+    assert {:ok, %{segments: [edited]}} = preview(ctx.store, "Review strictly: ", "infinity")
     assert [%{args: %{"agent" => "coder"}}] = edited.reused
     assert edited.outcome == {:waiting, edited.new_calls}
 
@@ -96,7 +96,7 @@ defmodule Sturdy.ReplayTest do
 
     {:ok, nil} = Store.append(ctx.store, "review", records, nil)
 
-    assert {:ok, %{outcome: {:waiting, [_]}, reused: reused, new_calls: []}} =
+    assert {:ok, %{segments: [%{outcome: {:waiting, [_]}, reused: reused, new_calls: []}]}} =
              preview(ctx.store, "Review: ", "infinity")
 
     assert Enum.any?(
@@ -173,7 +173,7 @@ defmodule Sturdy.ReplayTest do
   end
 
   defp preview(store, review_prefix, timeout) do
-    Sturdy.preview_edit(
+    Sturdy.preview(
       program_version: "v2",
       store: store,
       run_id: "review",

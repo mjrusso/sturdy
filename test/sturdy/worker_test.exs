@@ -666,8 +666,8 @@ defmodule Sturdy.WorkerTest do
       runtime = {Sturdy.Runtime.Process, []}
       value = ["reserved", "recorded prompt"]
 
-      assert {:ok, %{outcome: {:returned, ^value}, new_calls: []}} =
-               Sturdy.preview_edit(
+      assert {:ok, %{segments: [%{outcome: {:returned, ^value}, new_calls: []}]}} =
+               Sturdy.preview(
                  program_version: "v2",
                  store: ctx.store,
                  run_id: ctx.id,
@@ -830,7 +830,7 @@ defmodule Sturdy.WorkerTest do
       options = resume_options(ctx, {__MODULE__, :input_back}) ++ [input: %{"to" => self()}]
 
       assert_raise ArgumentError, ~r/invalid :input/, fn -> Sturdy.Worker.start_link(options) end
-      assert_raise ArgumentError, ~r/invalid :input/, fn -> Sturdy.preview_edit(options) end
+      assert_raise ArgumentError, ~r/invalid :input/, fn -> Sturdy.preview(options) end
     end
   end
 
@@ -1061,7 +1061,7 @@ defmodule Sturdy.WorkerTest do
       assert_receive {:prepared, prepared}
 
       {:ok, preview} =
-        Sturdy.preview_edit(
+        Sturdy.preview(
           run_id: "#{ctx.id}-preview",
           store: ctx.store,
           entry: {Programs, :chain},
@@ -1069,9 +1069,13 @@ defmodule Sturdy.WorkerTest do
           program_version: "v1"
         )
 
-      assert [previewed] = preview.new_calls
+      assert [previewed] = List.last(preview.segments).new_calls
 
-      for call <- [prepared, previewed] do
+      assert_receive {:sturdy, _, _, {:waiting, [_]}}
+      {:ok, %{segments: [segment]}} = Sturdy.preview(resume_options(ctx, {Programs, :chain}))
+      [recorded] = Sturdy.Journal.pending(segment.recorded)
+
+      for call <- [prepared, previewed, recorded] do
         assert call.store == nil
 
         assert_raise ArgumentError, ~r/needs a recorded call/, fn ->

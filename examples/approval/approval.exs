@@ -94,19 +94,19 @@ defmodule ApprovalExample do
     require_quote!(journal)
 
     with_version("v2", fn options ->
-      with {:ok,
-            %{
-              outcome:
-                {:waiting, [%Sturdy.Call{kind: :next_signal, args: %{"topic" => "approval"}}]},
-              new_calls: []
-            } = preview} <- Sturdy.preview_edit(options),
+      with {:ok, %{segments: [current]} = preview} <- Sturdy.preview(options),
+           %{
+             outcome:
+               {:waiting, [%Sturdy.Call{kind: :next_signal, args: %{"topic" => "approval"}}]},
+             new_calls: []
+           } <- current,
            :ok <- Sturdy.commit_edit(preview) do
         IO.puts("Committed v2. Run approve with the same data directory.")
       else
-        {:ok, preview} ->
+        %Sturdy.Preview.Segment{} = current ->
           Mix.raise(
             "Expected the preview to wait on the recorded approval signal with no new calls. " <>
-              "Got #{inspect(preview.outcome)} with #{length(preview.new_calls)} new calls."
+              "Got #{inspect(current.outcome)} with #{length(current.new_calls)} new calls."
           )
 
         {:error, reason} ->

@@ -61,7 +61,14 @@ defmodule Sturdy.MixProject do
       source_ref: "main",
       groups_for_modules: [
         Programs: [Sturdy.Program],
-        Hosts: [Sturdy, Sturdy.Worker, Sturdy.Call, Sturdy.Journal, Sturdy.Preview],
+        Hosts: [
+          Sturdy,
+          Sturdy.Worker,
+          Sturdy.Call,
+          Sturdy.Journal,
+          Sturdy.Preview,
+          Sturdy.Preview.Segment
+        ],
         Adapters: [
           Sturdy.Store,
           Sturdy.Store.Memory,

@@ -103,7 +103,7 @@ defmodule Sturdy.WorkerOwnershipTest do
       assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
 
       assert {:error, {:input_mismatch, %{"round" => 2}, %{"round" => 1}}} =
-               Sturdy.preview_edit(Keyword.put(options, :program_version, "v2"))
+               Sturdy.preview(Keyword.put(options, :program_version, "v2"))
 
       send(program, {:return, "still running"})
       assert_receive {:sturdy, _, ^id, {:returned, "still running"}}
@@ -217,7 +217,7 @@ defmodule Sturdy.WorkerOwnershipTest do
 
       try do
         for version <- ["v2", "v1"] do
-          assert {:ok, preview} = Sturdy.preview_edit([{:program_version, version} | options])
+          assert {:ok, preview} = Sturdy.preview([{:program_version, version} | options])
           assert :ok = Sturdy.commit_edit(preview)
         end
 

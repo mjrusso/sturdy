@@ -123,7 +123,7 @@ defmodule Sturdy.Runtime.KettlecornTest do
     runtime = {Sturdy.Runtime.Kettlecorn, app: missing}
 
     assert {:error, {:start, reason}} =
-             Sturdy.preview_edit(
+             Sturdy.preview(
                [
                  program_version: "v2",
                  store: ctx.store,
@@ -180,7 +180,7 @@ defmodule Sturdy.Runtime.KettlecornTest do
       runtime = {Sturdy.Runtime.Kettlecorn, app: ctx.app, vm: [{key, self()}]}
 
       assert {:error, {:start, "#{inspect(key)} is reserved by the Sturdy runtime"}} ==
-               Sturdy.preview_edit(
+               Sturdy.preview(
                  program_version: "v2",
                  store: ctx.store,
                  run_id: "preview",

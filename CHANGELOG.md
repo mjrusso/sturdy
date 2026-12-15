@@ -15,6 +15,9 @@ the top and reusing recorded outcomes for matching calls.
 - Hosts can read any segment with `Sturdy.journal/3`. A journal's
   `ended` field says how the segment ended. A call is identified by its
   run ID, segment, and key.
+- `Sturdy.preview/2` with `from: n` runs segment `n` through the current
+  one and reports where the new code would have ended each segment
+  differently.
 - Hosts can send signals and record outcomes while a worker is stopped.
   They can inspect the selected program version, recorded calls and
   outcomes, and the program's return value.

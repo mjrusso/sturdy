@@ -1,58 +1,43 @@
 defmodule Sturdy.Preview do
   @moduledoc """
-  The report from `Sturdy.preview_edit/1`, which runs replacement code
-  against a copy of a run's journal. The preview leaves the stored journal
-  unchanged and skips handler dispatch.
-  Program code can still cause side effects that bypass `Sturdy.Program`,
-  such as writing a file under `Sturdy.Runtime.Process`.
+  The report from `Sturdy.preview/2`, which runs replacement code against
+  a copy of a run's journal. The preview leaves the stored journal
+  unchanged and skips handler dispatch. Program code can still cause side
+  effects that bypass `Sturdy.Program`, such as writing a file under
+  `Sturdy.Runtime.Process`.
 
-  Preview suspends queued waits as an edit would. When a new or suspended wait
-  reaches a buffered signal, the preview consumes that signal in its
-  private copy of the journal. Any call without an outcome stops its branch.
-  A new `Sturdy.Program.now/0` call stops its branch and appears in `new_calls`.
-  A `now/0` call that an earlier attempt recorded without a result reuses
-  the call record's `at` time and lets the branch continue.
+  `run_id` and `program_version` identify the edit. `current` is the
+  number of the run's current segment when the preview loaded the
+  journal. `segments` holds a `Sturdy.Preview.Segment` report for each
+  segment previewed, in order. The `store` and `cursor` fields are
+  internal.
 
-  `outcome` is `{:returned, value}`, `{:continued, state}` (the program
-  called `Sturdy.Program.continue_as_new/1`), `{:raised, message}`,
-  `{:crashed, reason}`, or `{:waiting, calls}`. The waiting outcome lists
-  the calls that blocked the preview, in branch and position order.
+  Pass the report to `Sturdy.commit_edit/1` to run the new code in the
+  current segment. The current segment's report, always the last, is the
+  check that the new code accepts the current segment's input.
 
-  The preview uses the journal snapshot and does not simulate deadline expiry.
-  An overdue external call can appear in `pending`. On resume, a timeout
-  or another outcome can let the worker reach calls beyond this report.
+  ## Earlier segments
 
-  The report puts each call, as a `Sturdy.Call`, into one of four lists,
-  based on what the journal held when the preview reached the call:
+  Each segment runs independently with its recorded input and a private
+  copy of its journal. The report's `ending` compares the preview's
+  outcome with the recorded ending. Even if the replacement would have
+  passed different state to the next segment, that segment's preview
+  still uses its original input.
 
-    * `reused`: calls that used a recorded outcome or a clock read's
-      recorded timestamp.
-    * `new_calls`: calls the preview reached that had neither an outcome
-      nor a `call` record.
-    * `pending`: recorded calls that lacked an outcome when the preview
-      reached them, such as recorded external calls or suspended waits.
-    * `not_reached`: stored calls the preview did not reach.
-
-  Each call includes its outcome if the preview knows it. A new or suspended
-  wait that takes a buffered signal shows the signal's value in `outcome`
-  and stays in `new_calls` or `pending`, respectively. The journal doesn't
-  show whether a pending call's external work is still active.
-
-  `run_id` and `program_version` identify the edit. The `store` and `cursor`
-  fields are internal. Pass the original report to `Sturdy.commit_edit/1`
-  to apply the edit against this snapshot.
-
-  Each list is ordered by branch and position. A call the journal holds
-  comes from its `call` record. For a new call, or one answered before it
-  was recorded, the entry describes the current request, with `at` set to
-  `nil` and empty `data`.
+  `diverges_at` is the first finished segment the replacement would
+  have ended differently. `unknown_at` is the first finished segment
+  whose ending the preview couldn't determine. The preview may have
+  reached an unresolved call, or its runtime may have crashed. Each
+  field is `nil` if no previewed segment meets that condition.
 
   ## Errors
 
-  `Sturdy.preview_edit/1` returns `{:error, reason}` when the preview can't
+  `Sturdy.preview/2` returns `{:error, reason}` when the preview can't
   produce a report:
 
-    * `:timeout`: the preview observed that its deadline had passed.
+    * `:timeout`: the preview of a segment observed that its deadline had
+      passed.
+    * `:unknown_segment`: `from:` names a segment the run hasn't reached.
     * `{:store, :load, reason}`: the journal read failed.
     * `{:journal, message}`: the journal has invalid metadata.
     * `{:input_mismatch, supplied, recorded}`: the supplied `:input`
@@ -62,50 +47,45 @@ defmodule Sturdy.Preview do
     * `{:preview_process, reason}`: the preview process failed.
 
   If stopping the runtime fails, the result is
-  `{:error, {:cleanup, result, diagnostic}}`, where `result` is the report
-  or error the preview reached.
+  `{:error, {:cleanup, result, diagnostic}}`, where `result` is the
+  segment's report or the error its preview reached.
   """
 
   alias Sturdy.Branches
-  alias Sturdy.Call
   alias Sturdy.Callback
   alias Sturdy.Journal
+  alias Sturdy.Preview.Segment
   alias Sturdy.Replay
-  alias Sturdy.Runtime
   alias Sturdy.Store
 
   @type t :: %__MODULE__{
           run_id: term(),
           program_version: String.t(),
+          current: pos_integer(),
+          segments: [Segment.t(), ...],
+          diverges_at: pos_integer() | nil,
+          unknown_at: pos_integer() | nil,
           store: Store.t(),
-          cursor: term(),
-          outcome:
-            Runtime.program_outcome()
-            | {:continued, Runtime.json_value()}
-            | {:waiting, [Call.t()]},
-          reused: [Call.t()],
-          new_calls: [Call.t()],
-          pending: [Call.t()],
-          not_reached: [Call.t()]
+          cursor: term()
         }
 
-  @derive {Inspect, except: [:store]}
+  @derive {Inspect, except: [:store, :cursor]}
   defstruct [
     :run_id,
     :program_version,
+    :current,
     :store,
     :cursor,
-    :outcome,
-    reused: [],
-    new_calls: [],
-    pending: [],
-    not_reached: []
+    segments: [],
+    diverges_at: nil,
+    unknown_at: nil
   ]
 
   @type failure ::
           :timeout
           | {:store, :load, term()}
           | {:journal, String.t()}
+          | :unknown_segment
           | {:input_mismatch, term(), term()}
           | {:start, term()}
           | {:runtime, :reply, String.t()}
@@ -115,37 +95,96 @@ defmodule Sturdy.Preview do
   @type result ::
           {:ok, t()}
           | {:error, failure()}
-          | {:error, {:cleanup, {:ok, t()} | {:error, failure()}, String.t()}}
+          | {:error, {:cleanup, {:ok, Segment.t()} | {:error, failure()}, String.t()}}
 
   @doc false
   @spec run(keyword(), keyword()) :: result()
   def run(options, preview_opts) do
+    {options, preview_opts, timeout, input} = prepare(options, preview_opts)
+    from = Keyword.fetch!(preview_opts, :from)
+
+    unless is_nil(from) or (is_integer(from) and from > 0) do
+      raise ArgumentError, ":from must be a positive integer, got: #{inspect(from)}"
+    end
+
+    with {:ok, journals, cursor} <- load(options, input, from),
+         current = List.last(journals),
+         {:ok, reports} <- run_segments(journals, options, input, timeout) do
+      {:ok,
+       %__MODULE__{
+         run_id: Keyword.fetch!(options, :run_id),
+         program_version: Keyword.fetch!(options, :program_version),
+         current: current.segment,
+         segments: reports,
+         diverges_at: first_segment(reports, &differs?/1),
+         unknown_at: first_segment(reports, &unknown?/1),
+         store: Keyword.fetch!(options, :store),
+         cursor: cursor
+       }}
+    end
+  end
+
+  defp prepare(options, preview_opts) do
     options = Sturdy.Worker.validate_options!(options)
-    timeout = preview_opts |> Keyword.validate!(timeout: 30_000) |> Keyword.fetch!(:timeout)
+    preview_opts = Keyword.validate!(preview_opts, timeout: 30_000, from: nil)
+    timeout = Keyword.fetch!(preview_opts, :timeout)
 
     unless timeout == :infinity or (is_integer(timeout) and timeout >= 0) do
       raise ArgumentError,
             ":timeout must be a non-negative integer or :infinity, got: #{inspect(timeout)}"
     end
 
+    {options, preview_opts, timeout, Sturdy.Worker.supplied_input(options)}
+  end
+
+  # The current segment's journal, or the journals of segment `from`
+  # through the current one.
+  defp load(options, input, nil) do
+    with {:ok, current, cursor} <-
+           Journal.load(Keyword.fetch!(options, :store), Keyword.fetch!(options, :run_id)),
+         do: checked([current], cursor, input)
+  end
+
+  defp load(options, input, from) do
     store = Keyword.fetch!(options, :store)
     run_id = Keyword.fetch!(options, :run_id)
-    input = Sturdy.Worker.supplied_input(options)
 
-    with {:ok, journal, cursor} <- Journal.load(store, run_id),
-         :ok <- Journal.check_input(journal, input) do
-      preview = %__MODULE__{
-        run_id: run_id,
-        program_version: Keyword.fetch!(options, :program_version),
-        store: store,
-        cursor: cursor
-      }
+    with {:ok, journals, cursor} <- Journal.load_segments(store, run_id, from),
+         do: checked(journals, cursor, input)
+  end
 
-      execute(journal, options, Journal.program_input(journal, input), timeout, preview)
+  defp checked(journals, cursor, input) do
+    with :ok <- Journal.check_input(List.last(journals), input), do: {:ok, journals, cursor}
+  end
+
+  defp run_segments(segments, options, input, timeout) do
+    segments
+    |> Enum.reduce_while({:ok, []}, fn journal, {:ok, reports} ->
+      input = Journal.program_input(journal, input)
+
+      case execute(journal, options, input, timeout) do
+        {:ok, report} -> {:cont, {:ok, [report | reports]}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, reports} -> {:ok, Enum.reverse(reports)}
+      error -> error
     end
   end
 
-  defp execute(journal, options, input, timeout, preview) do
+  defp first_segment(reports, fun) do
+    Enum.find_value(reports, &if(fun.(&1.ending), do: &1.recorded.segment))
+  end
+
+  defp differs?({tag, _value}),
+    do: tag in [:different_state, :different_value, :returned, :raised]
+
+  defp differs?(_ending), do: false
+
+  defp unknown?(ending), do: ending == :not_reached or match?({:crashed, _reason}, ending)
+
+  defp execute(journal, options, input, timeout) do
     caller = self()
     deadline = deadline(timeout)
     runtime = Keyword.fetch!(options, :runtime)
@@ -155,7 +194,7 @@ defmodule Sturdy.Preview do
       spawn_monitor(fn ->
         state = %{
           journal: Journal.preview_snapshot(journal),
-          preview: preview,
+          recorded: %{journal | store: nil},
           branches: Branches.new(),
           reached: %{},
           deadline: deadline,
@@ -295,15 +334,24 @@ defmodule Sturdy.Preview do
     groups = Enum.group_by(Map.values(state.reached), &elem(&1, 0), &elem(&1, 1))
     not_reached = state.journal.calls |> Map.drop(Map.keys(state.reached)) |> Map.values()
 
-    %{
-      state.preview
-      | outcome: outcome,
-        reused: calls_with_outcomes(groups[:reused], state),
-        new_calls: calls_with_outcomes(groups[:new_calls], state),
-        pending: calls_with_outcomes(groups[:pending], state),
-        not_reached: calls_with_outcomes(not_reached, state)
+    %Segment{
+      recorded: state.recorded,
+      outcome: outcome,
+      ending: ending(outcome, state.recorded.ended),
+      reused: calls_with_outcomes(groups[:reused], state),
+      new_calls: calls_with_outcomes(groups[:new_calls], state),
+      pending: calls_with_outcomes(groups[:pending], state),
+      not_reached: calls_with_outcomes(not_reached, state)
     }
   end
+
+  defp ending(_outcome, nil), do: :current
+  defp ending({:continued, state}, {:continued, state}), do: :same
+  defp ending({:returned, value}, {:returned, value}), do: :same
+  defp ending({:returned, value}, {:returned, _value}), do: {:different_value, value}
+  defp ending({:continued, state}, _ended), do: {:different_state, state}
+  defp ending({:waiting, _calls}, _ended), do: :not_reached
+  defp ending(outcome, _ended), do: outcome
 
   defp calls_with_outcomes(records, state) do
     state.journal
