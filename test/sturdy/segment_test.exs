@@ -120,7 +120,7 @@ defmodule Sturdy.SegmentTest do
     {Memory, agent} = ctx.store
 
     records = [
-      Sturdy.Journal.Record.version("v1"),
+      Sturdy.Journal.Record.start("v1", %{"round" => 1}),
       Sturdy.Journal.Record.continued(2, %{"round" => 2}),
       %{"type" => "result", "segment" => 2.0, "key" => "x", "outcome" => ["ok", 1], "deps" => []}
     ]

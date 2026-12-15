@@ -8,7 +8,7 @@ defmodule Sturdy.Journal.Record do
 
   # The record types that set the current segment's version or input. Each
   # advances the selection generation (see `Sturdy.Store`).
-  def selects?(record), do: record["type"] in ~w(edit continued)
+  def selects?(record), do: record["type"] in ~w(start edit continued)
 
   def call(fields, at), do: Map.merge(fields, %{"type" => "call", "at" => at})
 
@@ -38,7 +38,8 @@ defmodule Sturdy.Journal.Record do
 
   def edit(version), do: %{"type" => "edit", "program_version" => version}
 
-  def version(version), do: %{"type" => "version", "program_version" => version}
+  def start(version, input),
+    do: %{"type" => "start", "program_version" => version, "input" => input}
 
   def valid_program_version?(version), do: string?(version) and version != ""
 

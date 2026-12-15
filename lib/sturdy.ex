@@ -21,10 +21,13 @@ defmodule Sturdy do
   alias Sturdy.Store
 
   @doc """
-  Records a signal on `topic`. The signal goes to the oldest
-  `Sturdy.Program.next_signal/2` call waiting on `topic`. If none is waiting,
-  the signal is buffered until one arrives. The topic and the optional `:id`
-  must be UTF-8 strings. The program receives `value` in the
+  Sends `value` to the oldest `Sturdy.Program.next_signal/2` call waiting
+  on `topic`. If no call is waiting, the journal buffers the signal, even
+  before the first worker starts. Signals recorded after the run returns
+  have no effect.
+
+  The topic and optional `:id` must be UTF-8 strings. The program receives
+  `value` in the
   [journal payload format](Sturdy.Program.html#module-journal-payloads).
   An invalid value raises `ArgumentError`.
 
@@ -67,20 +70,18 @@ defmodule Sturdy do
   [journal payload format](Sturdy.Program.html#module-journal-payloads). A later
   dispatch of the call receives the saved fields in `call.data`.
 
-  Each field keeps the first value recorded for it, including a value from
-  `c:Sturdy.Handler.prepare/2`. A later value for the same field is
-  ignored, so a handler from an earlier attempt can't replace the job ID a
-  later one saved. Every attempt must therefore submit the same work, for
-  example with an idempotency key chosen in `prepare/2`, so that it learns
-  the same IDs.
+  The first value recorded for each field wins, including values from
+  `c:Sturdy.Handler.prepare/2`. If two attempts submit different jobs,
+  only one ID survives. Use the same idempotency key on every attempt.
 
   Call it from `c:Sturdy.Handler.dispatch/2` or any other process, with or
   without a running worker. Returns `:ok` once the store accepts the
   append, even if every field already had a value, or `{:error, reason}`
   if the append fails.
 
-  Raises `ArgumentError` for invalid data, an unrecorded call such as one
-  passed to `prepare/2` or one from a preview, or a wait, sleep, or clock read.
+  Raises `ArgumentError` for invalid data or a call you can't update.
+  Only recorded external calls are writable. Calls from `prepare/2` and
+  previews are read-only.
   """
   @spec put_data(Call.t(), map()) :: :ok | {:error, term()}
   def put_data(%Call{} = call, data) when is_map(data) do
@@ -92,18 +93,15 @@ defmodule Sturdy do
   def put_data(%Call{}, _data), do: raise(ArgumentError, "handler data must be a map")
 
   @doc """
-  Records the outcome of a `Sturdy.Program.call/3` in the journal. Pass
-  `{:ok, value}` or `{:error, reason}` with a
-  [journal payload](Sturdy.Program.html#module-journal-payloads), and
-  `deps:` with a list of strings to attach
-  [dependency IDs](Sturdy.Handler.html#module-dependency-ids).
+  Records the outcome of an external call. Pass `{:ok, value}` or
+  `{:error, reason}` with a [journal payload](Sturdy.Program.html#module-journal-payloads).
+  Optionally pass `deps:` with a list of [dependency IDs](Sturdy.Handler.html#module-dependency-ids).
 
-  Use it for work that finishes after `c:Sturdy.Handler.dispatch/2`
-  returns. A handler that has the outcome when `dispatch/2` runs returns
-  it instead. Pass the call the handler received, or one from a `:waiting`
-  event or `Sturdy.Journal.call/2`, such as for a value a person supplies.
-  It works from any process, with or without a running worker, and
-  notifies a running worker.
+  Use this when work finishes after `c:Sturdy.Handler.dispatch/2` returns
+  `:pending`. Any process can complete the call, even if the worker has
+  stopped. Pass the call from `dispatch/2`, a `{:waiting, calls}` event,
+  or a journal read with `journal/3`. Sturdy notifies
+  a running worker.
 
   The first outcome in journal order wins, so a late completion, such as
   one that arrives after a timeout, leaves the call's outcome unchanged.
@@ -111,10 +109,9 @@ defmodule Sturdy do
   if the append fails. Check the journal before retrying a write whose
   commit status is unknown.
 
-  Raises `ArgumentError` for an invalid outcome or `deps:` value, for a
-  call that isn't recorded, such as one passed to `prepare/2` or one from
-  a preview, and for a wait, sleep, or clock read. Answer a wait with
-  `signal/5`.
+  Raises `ArgumentError` for an invalid outcome or `deps:` value, or for
+  a call you can't update. Calls from `prepare/2` and previews are
+  read-only. Use `signal/5` to answer a signal wait.
   """
   @spec complete(Call.t(), {:ok, term()} | {:error, term()}, keyword()) :: :ok | {:error, term()}
   def complete(%Call{} = call, outcome, opts \\ []) do
@@ -131,27 +128,33 @@ defmodule Sturdy do
 
   defp recorded_call!(%Call{store: nil}, function) do
     raise ArgumentError,
-          "#{function} needs a recorded call; calls passed to prepare/2 and calls in a " <>
-            "preview aren't recorded"
+          "#{function} needs a recorded call from dispatch/2, a waiting event, or the journal. " <>
+            "Calls from prepare/2 and previews are read-only."
   end
 
   defp recorded_call!(%Call{kind: :call, store: store}, _function), do: store
 
+  defp recorded_call!(%Call{kind: :next_signal}, function) do
+    raise ArgumentError, "#{function} cannot answer a signal wait. Use Sturdy.signal/5."
+  end
+
   defp recorded_call!(%Call{kind: kind}, function) do
     raise ArgumentError,
-          "#{function} accepts only a :call, got a #{inspect(kind)}; answer a wait with " <>
-            "Sturdy.signal/5"
+          "#{function} accepts only external calls, got #{inspect(kind)}"
   end
 
   @doc """
-  Reads the run's current segment. Use it to find the program version to
-  resume with (`journal.program_version`), whether the program has returned
-  (`journal.ended`), and its calls (`Sturdy.Journal.calls/1`,
-  `Sturdy.Journal.pending/1`, and `Sturdy.Journal.call/2`).
+  Reads the current segment of a run. Use `journal.program_version` to
+  choose the code to resume, `journal.ended` to check for a return value,
+  and `Sturdy.Journal.calls/1` to inspect the recorded calls.
 
-  Pass `segment: n` to read an earlier segment instead, as it was when it
-  ended. Its `ended` field says how the segment ended. A segment the run
-  hasn't reached returns `{:error, :unknown_segment}`.
+  An empty journal returns `{:ok, journal}` with `segment: 1` and `count: 0`.
+  Until the first worker records the input, `journal.input` is `:unrecorded`,
+  even if signals or edits have already arrived.
+
+  Pass `segment: n` to read an earlier segment as it was when it ended.
+  Segment numbers start at 1. If the run hasn't reached segment `n`,
+  this function returns `{:error, :unknown_segment}`.
 
   Returns `{:error, {:store, :load, reason}}` if the store read fails or
   `{:error, {:journal, message}}` for invalid journal metadata, the same
@@ -184,10 +187,13 @@ defmodule Sturdy do
   Takes the worker's options (see `Sturdy.Worker`), so one list can preview
   the edit, then start the replacement worker after the commit. It uses
   `:run_id`, `:store`, `:entry`, `:runtime`, `:input`, and
-  `:program_version`, the version of the replacement code. Options that
-  only affect a running worker, such as `:handler` and `:owner`, are
-  ignored. Unknown options and a missing required option raise
-  `ArgumentError`.
+  `:program_version`, the version of the replacement code. The preview
+  uses each segment's recorded input. Sturdy checks a supplied `:input`
+  only while the first segment is unfinished. A mismatch returns
+  `{:error, {:input_mismatch, supplied, recorded}}`.
+  Options that only affect a running worker, such as `:handler`
+  and `:owner`, are ignored. Unknown options and a missing required option
+  raise `ArgumentError`.
 
   `preview_opts` takes `timeout:`, a non-negative integer in milliseconds
   or `:infinity`. An invalid timeout raises `ArgumentError`. The default is
@@ -216,6 +222,10 @@ defmodule Sturdy do
   `{:error, :stale_preview}`. Preview again and retry. On success, start the
   replacement worker with the same build and runtime settings you
   previewed. Sturdy checks the version label against the journal at startup.
+
+  The commit records only the version. If no worker has started the run,
+  the journal has no input yet, so start the first worker with the same
+  `:input` the preview used. Sturdy can't check it.
 
   Returns `{:error, :same_program_version}` if the run already selects the
   preview's `:program_version`, `{:error, :already_returned}` if the run

@@ -39,7 +39,7 @@ defmodule Sturdy.WorkerOwnershipTest do
     test "the first worker records its version and later workers must match it", ctx do
       id = ctx.id
       worker = start(ctx, :return_on_message, %{}, program_version: "v1")
-      assert eventually(fn -> type_recorded?(ctx, "version") end)
+      assert eventually(fn -> type_recorded?(ctx, "start") end)
       :ok = GenServer.stop(worker)
       assert {:ok, %{program_version: "v1"}} = Sturdy.journal(ctx.store, id)
 
@@ -78,6 +78,67 @@ defmodule Sturdy.WorkerOwnershipTest do
 
       send(program, {:return, "v3"})
       assert_receive {:sturdy, _, ^id, {:returned, "v3"}}
+    end
+
+    test "a different input fails a second worker without fencing the running one", ctx do
+      id = ctx.id
+      start(ctx, :return_on_message, %{round: 1})
+      program = assert_receive_program()
+      {Memory, memory} = ctx.store
+
+      options = [
+        run_id: id,
+        store: {SharedStore, {memory, fn -> :ok end}},
+        entry: {Programs, :return_on_message},
+        program_version: "v1",
+        input: %{"round" => 2}
+      ]
+
+      {:ok, worker} = Sturdy.Worker.start_link(options)
+      monitor = Process.monitor(worker)
+
+      assert_receive {:sturdy, ^worker, ^id,
+                      {:failed, {:input_mismatch, %{"round" => 2}, %{"round" => 1}}}}
+
+      assert_receive {:DOWN, ^monitor, :process, ^worker, _reason}
+
+      assert {:error, {:input_mismatch, %{"round" => 2}, %{"round" => 1}}} =
+               Sturdy.preview_edit(Keyword.put(options, :program_version, "v2"))
+
+      send(program, {:return, "still running"})
+      assert_receive {:sturdy, _, ^id, {:returned, "still running"}}
+    end
+
+    test "a worker that read the run before another recorded its input can't fence it", ctx do
+      id = ctx.id
+      test = self()
+      {Memory, memory} = ctx.store
+
+      pause = fn ->
+        send(test, {:claiming, self()})
+        receive do: (:go -> :ok)
+      end
+
+      {:ok, late} =
+        Sturdy.Worker.start_link(
+          run_id: id,
+          store: {SharedStore, {memory, pause}},
+          entry: {Programs, :return_on_message},
+          program_version: "v1",
+          input: %{"round" => 2}
+        )
+
+      assert_receive {:claiming, ^late}
+      start(ctx, :return_on_message, %{round: 1})
+      program = assert_receive_program()
+
+      send(late, :go)
+
+      assert_receive {:sturdy, ^late, ^id,
+                      {:failed, {:input_mismatch, %{"round" => 2}, %{"round" => 1}}}}
+
+      send(program, {:return, "still running"})
+      assert_receive {:sturdy, _, ^id, {:returned, "still running"}}
     end
 
     test "an edit between validation and claim leaves the replacement worker's claim intact",
@@ -126,7 +187,7 @@ defmodule Sturdy.WorkerOwnershipTest do
       id = ctx.id
       assert {:ok, [], cursor} = Sturdy.Store.load(ctx.store, id, nil)
       assert :ok = Sturdy.Store.commit_edit(ctx.store, id, cursor, "v2")
-      assert {:ok, [_edit], cursor} = Sturdy.Store.load(ctx.store, id, nil)
+      assert {:ok, [_edit], _cursor} = Sturdy.Store.load(ctx.store, id, nil)
 
       start(ctx, :return_on_message, %{},
         entry: {Programs, :return_on_message},
@@ -134,12 +195,13 @@ defmodule Sturdy.WorkerOwnershipTest do
       )
 
       program = assert_receive_program()
+      assert {:ok, [_edit, %{"type" => "start"}], cursor} = Sturdy.Store.load(ctx.store, id, nil)
       assert :ok = Sturdy.Store.commit_edit(ctx.store, id, cursor, "v3")
       send(program, {:return, "stale return"})
 
       assert_receive {:sturdy, _, ^id, :fenced}
       assert {:ok, records, _cursor} = Sturdy.Store.load(ctx.store, id, nil)
-      assert Enum.map(records, & &1["program_version"]) == ["v2", "v3"]
+      assert Enum.map(records, & &1["program_version"]) == ["v2", "v2", "v3"]
     end
 
     test "an edit and rollback fence a worker even when it reads both together", ctx do
@@ -251,7 +313,7 @@ defmodule Sturdy.WorkerOwnershipTest do
       ref = Process.monitor(first)
       program_monitor = Process.monitor(program)
 
-      {:ok, _epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 0)
+      {:ok, _epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 1)
       answer(call, "A")
 
       assert_receive {:sturdy, _, _id, :fenced}
@@ -267,7 +329,7 @@ defmodule Sturdy.WorkerOwnershipTest do
       worker_monitor = Process.monitor(worker)
       program_monitor = Process.monitor(program)
 
-      {:ok, epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 0)
+      {:ok, epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 1)
       returned = %{"type" => "returned", "value" => "new owner", "unused_calls" => []}
       assert {:ok, _epoch} = Sturdy.Store.append(ctx.store, ctx.id, [returned], epoch)
 

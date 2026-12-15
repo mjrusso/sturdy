@@ -8,8 +8,8 @@ defmodule Sturdy.Journal do
     * `run_id`.
     * `segment`: the segment's number, counting from 1.
     * `program_version`: the version the segment is selected to run.
-    * `input`: the segment's input, from the `continued` record that
-      started it, or `:unrecorded` in the first segment.
+    * `input`: the segment's recorded input, or `:unrecorded` before the
+      first worker starts the run.
     * `ended`: `{:continued, state}` once the program continued into the
       next segment, `{:returned, value}` once it returned, otherwise `nil`.
     * `count`: the number of records folded, across all segments. A
@@ -51,8 +51,9 @@ defmodule Sturdy.Journal do
     * `returned`: `value`, the program's return value as JSON, and
       `unused_calls`, the keys of stored calls its final attempt didn't
       reach.
-    * `version`: `program_version`, the version a worker supplied when the
-      journal had selected none. Later `version` records are ignored.
+    * `start`: `program_version` and `input`, written by the first worker
+      to claim the run. The first `start` record sets the input, and sets
+      the version if no `edit` record set one first.
     * `edit`: selects a replacement `program_version`.
     * `wait_resumed`: `key`, appended when edited code reaches a wait the
       edit suspended.
@@ -60,7 +61,7 @@ defmodule Sturdy.Journal do
       `state`, that segment's input. The fold ignores one whose `segment`
       doesn't follow the current segment's, apart from the generation
       below.
-  Every `edit` and `continued` record before the first
+  Every `start`, `edit`, and `continued` record before the first
   `returned` advances the run's
   [program selection generation](Sturdy.Store.html#module-program-selection-generation),
   including one the fold otherwise ignores.
@@ -383,6 +384,15 @@ defmodule Sturdy.Journal do
   @type supplied_input :: {:supplied, Sturdy.Runtime.json_value()} | :none
 
   @doc false
+  @spec check_input(t(), supplied_input()) ::
+          :ok | {:error, {:input_mismatch, term(), term()}}
+  def check_input(%{segment: 1, input: recorded, ended: nil}, {:supplied, supplied})
+      when recorded not in [:unrecorded, supplied],
+      do: {:error, {:input_mismatch, supplied, recorded}}
+
+  def check_input(_journal, _supplied), do: :ok
+
+  @doc false
   @spec program_input(t(), supplied_input()) :: term()
   def program_input(%{input: :unrecorded}, {:supplied, input}), do: input
   def program_input(%{input: :unrecorded}, :none), do: nil
@@ -439,13 +449,20 @@ defmodule Sturdy.Journal do
     {put_version(journal, version), nil}
   end
 
-  defp fold_type(journal, %{"type" => "version"} = record) do
+  defp fold_type(journal, %{"type" => "start"} = record) do
+    unless Map.has_key?(record, "input"), do: raise(InvalidRecord, "start record has no input")
+
     version = record["program_version"]
 
     unless Record.valid_program_version?(version),
-      do: raise(InvalidRecord, "version record has invalid program_version")
+      do: raise(InvalidRecord, "start record has invalid program_version")
 
-    if journal.program_version, do: {journal, nil}, else: {put_version(journal, version), nil}
+    if journal.input == :unrecorded do
+      journal = if journal.program_version, do: journal, else: put_version(journal, version)
+      {%{journal | input: record["input"]}, nil}
+    else
+      {journal, nil}
+    end
   end
 
   defp fold_type(journal, %{"type" => "returned"} = record) do

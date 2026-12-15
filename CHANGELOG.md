@@ -7,6 +7,8 @@ the top and reusing recorded outcomes for matching calls.
 
 - Programs can request external work, wait for signals, read recorded time,
   sleep, and run branches concurrently.
+- The journal records the program's input. A worker resuming an unfinished
+  first segment rejects a different input.
 - Programs can end a segment with `Sturdy.Program.continue_as_new/1`. The
   next segment starts from the given state and replays nothing from
   earlier segments. Buffered signals carry over.

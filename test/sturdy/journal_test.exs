@@ -39,12 +39,25 @@ defmodule Sturdy.JournalTest do
     assert journal.count == 5
   end
 
+  test "the first start record sets the input, and the version if none was set" do
+    start = &%{"type" => "start", "program_version" => &1, "input" => &2}
+
+    journal = Journal.fold(Journal.new(), [start.("v1", %{"n" => 1}), start.("v2", %{"n" => 2})])
+    assert {journal.program_version, journal.input} == {"v1", %{"n" => 1}}
+
+    journal = Journal.fold(Journal.new(), [%{"type" => "edit", "program_version" => "v0"}])
+    assert journal.input == :unrecorded
+
+    journal = Journal.fold(journal, [start.("v1", %{"n" => 1})])
+    assert {journal.program_version, journal.input} == {"v0", %{"n" => 1}}
+  end
+
   test "the fold counts the program selection generation by the store's rule" do
     continued = %{"type" => "continued", "segment" => 2, "state" => nil}
     edit = %{"type" => "edit", "program_version" => "v2"}
 
     records = [
-      %{"type" => "version", "program_version" => "v1"},
+      %{"type" => "start", "program_version" => "v1", "input" => nil},
       edit,
       continued,
       continued,
@@ -61,7 +74,7 @@ defmodule Sturdy.JournalTest do
                Sturdy.Store.selection_generation(prefix)
     end
 
-    assert Sturdy.Store.selection_generation(records) == 3
+    assert Sturdy.Store.selection_generation(records) == 4
   end
 
   test "a segment boundary keeps signals and ignores records for other segments" do

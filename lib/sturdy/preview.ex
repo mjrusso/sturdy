@@ -55,6 +55,8 @@ defmodule Sturdy.Preview do
     * `:timeout`: the preview observed that its deadline had passed.
     * `{:store, :load, reason}`: the journal read failed.
     * `{:journal, message}`: the journal has invalid metadata.
+    * `{:input_mismatch, supplied, recorded}`: the supplied `:input`
+      differs from the unfinished first segment's recorded input.
     * `{:start, reason}`: the runtime failed to start.
     * `{:runtime, :reply, diagnostic}`: the runtime's `reply/3` failed.
     * `{:preview_process, reason}`: the preview process failed.
@@ -104,6 +106,7 @@ defmodule Sturdy.Preview do
           :timeout
           | {:store, :load, term()}
           | {:journal, String.t()}
+          | {:input_mismatch, term(), term()}
           | {:start, term()}
           | {:runtime, :reply, String.t()}
           | {:preview_process, term()}
@@ -129,7 +132,8 @@ defmodule Sturdy.Preview do
     run_id = Keyword.fetch!(options, :run_id)
     input = Sturdy.Worker.supplied_input(options)
 
-    with {:ok, journal, cursor} <- Journal.load(store, run_id) do
+    with {:ok, journal, cursor} <- Journal.load(store, run_id),
+         :ok <- Journal.check_input(journal, input) do
       preview = %__MODULE__{
         run_id: run_id,
         program_version: Keyword.fetch!(options, :program_version),

@@ -266,7 +266,7 @@ defmodule Sturdy.WorkerTest do
     assert_receive {:sturdy, _, _id, {:failed, {:handler, :prepare, diagnostic}}}
     assert diagnostic =~ "handler prepare/2 must return a JSON-compatible map"
 
-    assert {:ok, [%{"type" => "version"}], _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
+    assert {:ok, [%{"type" => "start"}], _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
     refute_received {:dispatched, _call}
   end
 
@@ -476,7 +476,7 @@ defmodule Sturdy.WorkerTest do
                      when reason in [:normal, :noproc]
 
       assert {:ok, [version | prefix], cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
-      assert version["type"] == "version"
+      assert version["type"] == "start"
       assert cursor == prefix_size + 1
 
       start(ctx, :clock, %{}, entry: {__MODULE__, :clock})
@@ -537,19 +537,19 @@ defmodule Sturdy.WorkerTest do
     test "a retry keeps its original claim and cannot overwrite a newer epoch", ctx do
       start(ctx, :return_on_message, %{}, entry: {Programs, :return_on_message})
       program = assert_receive_program()
-      {:ok, epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 0)
+      {:ok, epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 1)
       Process.exit(program, :kill)
 
       send(assert_receive_program(), {:return, "stale"})
       assert_receive {:sturdy, _, _id, :fenced}
-      assert {:ok, [%{"type" => "version"}], 1} = Sturdy.Store.load(ctx.store, ctx.id, nil)
+      assert {:ok, [%{"type" => "start"}], 1} = Sturdy.Store.load(ctx.store, ctx.id, nil)
       assert {:ok, _} = Sturdy.Store.append(ctx.store, ctx.id, [%{"type" => "claim"}], epoch)
     end
 
     test "a retry observes a return already written by a newer owner", ctx do
       start(ctx, :return_on_message, %{}, entry: {Programs, :return_on_message})
       program = assert_receive_program()
-      {:ok, epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 0)
+      {:ok, epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 1)
       returned = %{"type" => "returned", "value" => "new owner", "unused_calls" => []}
       assert {:ok, epoch} = Sturdy.Store.append(ctx.store, ctx.id, [returned], epoch)
       Process.exit(program, :kill)
@@ -557,7 +557,7 @@ defmodule Sturdy.WorkerTest do
       assert_receive {:sturdy, _, _id, {:returned, "new owner"}}
       refute_received {:program, _pid}
 
-      assert {:ok, [%{"type" => "version"}, ^returned], 2} =
+      assert {:ok, [%{"type" => "start"}, ^returned], 2} =
                Sturdy.Store.load(ctx.store, ctx.id, nil)
 
       assert {:ok, _} = Sturdy.Store.append(ctx.store, ctx.id, [%{"type" => "claim"}], epoch)
@@ -814,6 +814,18 @@ defmodule Sturdy.WorkerTest do
   end
 
   describe "the input" do
+    test "is recorded in normalized form, and a resumed worker starts with it", ctx do
+      worker = start(ctx, :return_on_message, %{round: 1})
+      assert_receive_program()
+      kill(worker)
+
+      assert {:ok, %{input: %{"round" => 1, "test" => _test}}} =
+               Sturdy.journal(ctx.store, ctx.id)
+
+      {:ok, _worker} = Sturdy.Worker.start_link(resume_options(ctx, {__MODULE__, :input_back}))
+      assert_receive {:sturdy, _, _id, {:returned, %{"round" => 1}}}
+    end
+
     test "outside the journal payload format raises before a run or preview starts", ctx do
       options = resume_options(ctx, {__MODULE__, :input_back}) ++ [input: %{"to" => self()}]
 
@@ -1197,11 +1209,11 @@ defmodule Sturdy.WorkerTest do
       start(ctx, :wait, %{timeout: :infinity})
       assert_receive {:sturdy, _, _id, {:waiting, [wait]}}
 
-      assert_raise ArgumentError, ~r/accepts only a :call, got a :next_signal/, fn ->
+      assert_raise ArgumentError, ~r/Use Sturdy.signal/, fn ->
         Sturdy.complete(wait, {:error, "rejected"})
       end
 
-      assert_raise ArgumentError, ~r/accepts only a :call, got a :next_signal/, fn ->
+      assert_raise ArgumentError, ~r/Use Sturdy.signal/, fn ->
         Sturdy.put_data(wait, %{"job" => "job-1"})
       end
 

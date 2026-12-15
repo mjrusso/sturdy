@@ -3,7 +3,7 @@ defmodule Sturdy.Store do
   Stores a run's journal. Choose storage that retains the records across
   the failures your application needs to recover from.
 
-  A store is `{module, config}`; every callback receives the config first.
+  A store is `{module, config}`. Each callback takes `config` first.
   Records are maps with string keys and JSON values, and a store keeps them
   exactly as appended. Callback exceptions and exits are returned as
   `{:error, diagnostic}`. Every reader must see the same order, which
@@ -18,13 +18,14 @@ defmodule Sturdy.Store do
 
   ## Program selection generation
 
-  A store tracks a *program selection generation*: the number of `edit`
-  and `continued` records before the first `returned` record, as
-  `selection_generation/1` counts them. An edit commit and an append that
-  includes a `continued` record advance it, and `claim/3` compares against
-  it. Each of these records can change the run's code or input, so a
-  worker that read the journal before one of them can't claim the run.
-  Signals, results, and other journal writes leave it unchanged.
+  The *program selection generation* counts every `start`, `edit`, and
+  `continued` record before the first `returned` record. Each can change
+  the input or version a worker must use. Other records, including
+  `next_version`, leave the generation unchanged.
+
+  Every store must check this count in `claim/3` so a worker can't take
+  over with an outdated input or version. Compute the count with
+  `selection_generation/1` or update it atomically with each write.
 
   ## Edits
 
@@ -102,10 +103,8 @@ defmodule Sturdy.Store do
               :ok | {:error, term()}
 
   @doc """
-  The [program selection generation](#module-program-selection-generation)
-  of a journal, from its records in store order. A store can call this on
-  the stored records in `c:claim/3`, or keep its own count by the same
-  rule.
+  Computes the [program selection generation](#module-program-selection-generation).
+  Pass the run's records in store order.
   """
   @spec selection_generation([journal_record()]) :: non_neg_integer()
   def selection_generation(records) do

@@ -133,7 +133,7 @@ in the in-memory store, ready for another worker to use.
 
 ### Preview the fix and resume the run
 
-Keep the run ID, store, input, and handler. Change the entry function and
+Keep the run ID, store, and handler. Change the entry function and
 give the replacement code a new version label. The fix gets a new module
 name, `FixedPurchase`, because both versions are loaded in the same BEAM.
 Check that the preview returns the expected outcome and reaches no new
@@ -185,8 +185,9 @@ script. To resume a run in a fresh BEAM, follow
 ## Concepts
 
 A **run** has a run ID, an input supplied by your application, and a
-**journal** stored in `Sturdy.Store`. The journal records which program
-version the run uses, along with its calls, signals, and outcomes.
+**journal** stored in `Sturdy.Store`. The journal records the input and
+which program version the run uses, along with its calls, signals, and
+outcomes.
 
 A **program version** is a label your application chooses, such as `"v1"`.
 Sturdy stores only the label. Your application maps each label to the code
@@ -299,7 +300,9 @@ Pass `run_id:`, `entry: {module, function}`, `program_version:`, and
 `store: {module, config}` to [`Sturdy.Worker.start_link/1`][worker-api].
 Use `input:` for the argument to the program function. The input is a
 [journal payload][program-api] and the program receives it in normalized
-form: `%{item: "notebook"}` arrives as `%{"item" => "notebook"}`.
+form: `%{item: "notebook"}` arrives as `%{"item" => "notebook"}`. The
+first worker records it in the journal, so pass references, such as
+record IDs, rather than secrets or process identifiers.
 
 Implement [`Sturdy.Store`][store-api] to keep the journal across host
 restarts. Sturdy includes an in-memory store for tests, and the
@@ -378,17 +381,25 @@ implements `commit_edit/4`.
 
 ## Resume a run
 
-Save the run ID, input, and configuration needed to restore the handler
-and runtime before starting a worker. The first worker records its
-`program_version:` label in the journal, and an edit can select a different
-version. Keep the code for each version, and a way to find it from the
-label, as long as any unfinished run uses that version.
+Before starting a worker, save the run ID, initial input, program version,
+and handler and runtime configuration. Once the worker records the input
+and version, the journal supplies both on recovery.
+Keep the code for each version available by label as long as an unfinished
+run might need it.
 
 To resume, read `journal.program_version` with
 `Sturdy.journal(store, run_id)`. Start a worker with the entry point and
-runtime for that version, the same run ID, and the saved input and
-configuration. If an edit changes the selection before the worker starts,
-it can report
+runtime for that version, the same run ID, and the saved configuration.
+If `journal.input` is `:unrecorded`, the first worker hasn't saved the
+input yet. Supply the original `input:` and use the initial version if
+`journal.program_version` is `nil`.
+
+Otherwise, omit `input:`. During the first segment, the worker reports
+`{:failed, {:input_mismatch, supplied, recorded}}` if the supplied input
+differs from the recorded input. Later segments use the state passed to
+`continue_as_new/1` and ignore `input:`.
+
+If an edit changes the selection before the worker starts, it can report
 `{:failed, {:program_version_mismatch, supplied, selected}}`. Read the
 journal again before retrying.
 
@@ -447,8 +458,8 @@ Editing requires a store that implements `commit_edit/4`.
    earlier worker claims in one operation. If the journal has advanced
    since the preview, the commit returns `{:error, :stale_preview}`. Run
    and review a fresh preview before retrying.
-5. **Resume the run.** Start a worker with the code, input, and runtime
-   settings you previewed. If a later edit selected a different version,
+5. **Resume the run.** Start a worker with the code and runtime settings
+   you previewed. If a later edit selected a different version,
    resume with the version in the journal.
 
 ### Keep call identities stable

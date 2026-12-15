@@ -73,7 +73,7 @@ defmodule Sturdy.PreviewTest do
     assert {:ok, preview} = preview(ctx, :chain)
     assert preview.outcome == {:returned, ["A", "B"]}
     assert {:ok, records, cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
-    assert {:ok, epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 0)
+    assert {:ok, epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 1)
 
     assert {:error, :already_returned} = Sturdy.commit_edit(preview)
 
@@ -267,7 +267,7 @@ defmodule Sturdy.PreviewTest do
         ] do
       ctx = %{ctx | id: "#{ctx.id}-#{request}"}
       assert_call_failure(ctx, request)
-      assert {:ok, [%{"type" => "version"}], _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
+      assert {:ok, [%{"type" => "start"}], _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
     end
   end
 
@@ -294,7 +294,7 @@ defmodule Sturdy.PreviewTest do
     assert assert_call_failure(ctx, "resource a") =~
              "cannot change exclusive resource for recorded call"
 
-    assert {:ok, [^call, %{"type" => "version"}], _cursor} =
+    assert {:ok, [^call, %{"type" => "start"}], _cursor} =
              Sturdy.Store.load(ctx.store, ctx.id, nil)
 
     {:ok, journal} = Sturdy.journal(ctx.store, ctx.id)
