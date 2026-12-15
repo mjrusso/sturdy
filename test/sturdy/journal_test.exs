@@ -374,6 +374,21 @@ defmodule Sturdy.JournalTest do
              ) == [{:ok, "yes"}]
     end
 
+    test "marks a wait suspended until it's resumed or a result resolves it" do
+      suspended = [wait("w"), %{"type" => "edit", "program_version" => "v2"}]
+      journal = Journal.fold(Journal.new(), suspended)
+      assert [%{key: "w", suspended?: true}] = Journal.pending(journal)
+
+      resumed = Journal.fold(journal, [Sturdy.Journal.Record.wait_resumed(1, "w")])
+      assert [%{key: "w", suspended?: false}] = Journal.pending(resumed)
+
+      answered =
+        Journal.fold(journal, [Sturdy.Journal.Record.result(1, "w", {:ok, "direct"}, [])])
+
+      assert %{suspended?: false, outcome: {:ok, "direct"}, outcome_index: 2} =
+               Journal.call(answered, "w")
+    end
+
     test "a resume recorded after a direct answer leaves the next signal available" do
       answer = %{
         "type" => "result",

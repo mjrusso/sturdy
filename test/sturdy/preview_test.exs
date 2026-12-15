@@ -202,6 +202,26 @@ defmodule Sturdy.PreviewTest do
     assert preview.cursor == 3
   end
 
+  test "a preview reports no call as suspended", ctx do
+    wait = Records.call("w", "sturdy.next_signal", %{"topic" => "approval"})
+    {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, [wait], nil)
+    :ok = Sturdy.Store.commit_edit(ctx.store, ctx.id, 1, "v2")
+    {:ok, journal} = Sturdy.journal(ctx.store, ctx.id)
+    assert [%{suspended?: true}] = Sturdy.Journal.pending(journal)
+
+    assert {:ok, preview} =
+             Sturdy.preview(
+               program_version: "v3",
+               store: ctx.store,
+               run_id: ctx.id,
+               runtime: {Sturdy.Runtime.Process, []},
+               entry: {__MODULE__, :clock}
+             )
+
+    %{new_calls: [clock], not_reached: [%{key: "w"} = unreached]} = current(preview)
+    refute clock.suspended? or unreached.suspended?
+  end
+
   test "an edit commits only at the preview cursor and selects the replacement version", ctx do
     store = ctx.store
     run = ctx.id

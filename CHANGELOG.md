@@ -18,6 +18,7 @@ the top and reusing recorded outcomes for matching calls.
   and key identify a call.
 - Hosts can use `index` and `outcome_index` to find the journal records
   that created a call and resolved it.
+- `Sturdy.Call.suspended?` identifies waits suspended by an edit.
 - `Sturdy.preview/2` with `from: n` runs segment `n` through the current
   one and reports where the new code would have ended each segment
   differently.

@@ -354,6 +354,8 @@ journal while a run's worker is running or stopped.
 Each `Sturdy.Call` has an `index`, the position of its `call` record in
 the run's journal, and an `outcome_index`, the position of the record that
 supplied its outcome. Positions count from 0 across all segments.
+In calls read from a journal, `suspended?` is true for a wait that an
+edit suspended and that the edited code hasn't reached yet.
 
 ### Handle worker events
 

@@ -325,7 +325,7 @@ defmodule Sturdy.Journal do
   """
   @spec call(t(), String.t()) :: Call.t() | nil
   def call(journal, key) do
-    if record = recorded(journal, key), do: with_outcome(to_call(journal, record), journal)
+    if record = recorded(journal, key), do: read_call(journal, to_call(journal, record))
   end
 
   @doc false
@@ -337,9 +337,11 @@ defmodule Sturdy.Journal do
   def calls(journal), do: read_calls(journal, Map.values(journal.calls))
 
   defp read_calls(journal, records) do
-    journal
-    |> to_calls(records)
-    |> Enum.map(&with_outcome(&1, journal))
+    journal |> to_calls(records) |> Enum.map(&read_call(journal, &1))
+  end
+
+  defp read_call(journal, call) do
+    %{with_outcome(call, journal) | suspended?: suspended?(journal, call.key)}
   end
 
   @doc false

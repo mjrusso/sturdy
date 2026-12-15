@@ -874,7 +874,7 @@ defmodule Sturdy.WorkerTest do
     end
   end
 
-  describe "a wait an edit suspended" do
+  describe "a wait suspended by an edit" do
     test "resumed overdue, gets a signal appended before its timeout, once", ctx do
       wait = wait_key(0)
 

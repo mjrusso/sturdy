@@ -28,6 +28,12 @@ defmodule Sturdy.Call do
       added by `Sturdy.put_data/2`.
     * `resumed?`: `true` when a handler receives a call an earlier attempt
       already recorded.
+    * `suspended?`: an edit sets this flag on queued waits. It clears
+      when the edited code reaches the wait or a direct `result` resolves
+      it. A suspended wait ignores signals and timeouts. See
+      [Resolving calls and waits](Sturdy.Journal.html#module-resolving-calls-and-waits).
+      Only `Sturdy.Journal.calls/1`, `Sturdy.Journal.pending/1`, and
+      `Sturdy.Journal.call/2` set it.
     * `outcome` and `outcome_deps`: the call's outcome (`{:ok, value}`,
       `{:error, reason}`, or `:timeout`) and the dependency IDs attached to
       it. `Sturdy.Journal.calls/1`, `Sturdy.Journal.call/2`, and preview
@@ -66,6 +72,7 @@ defmodule Sturdy.Call do
           data: %{String.t() => Sturdy.Runtime.json_value()},
           store: Sturdy.Store.t() | nil,
           resumed?: boolean(),
+          suspended?: boolean(),
           outcome: Sturdy.Journal.outcome() | nil,
           outcome_deps: [String.t()],
           index: non_neg_integer() | nil,
@@ -93,7 +100,8 @@ defmodule Sturdy.Call do
     outcome_deps: [],
     deps: [],
     data: %{},
-    resumed?: false
+    resumed?: false,
+    suspended?: false
   ]
 
   @doc """
