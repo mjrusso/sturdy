@@ -114,6 +114,15 @@ defmodule Sturdy.SegmentTest do
     refute_received {:sturdy, _, ^id, :fenced}
     assert [key, key, key] = Enum.map(calls, & &1.key)
 
+    # Indexes count across segments, so each call follows the boundaries
+    # before it.
+    {:ok, records, _cursor} = Sturdy.Store.load(ctx.store, id, nil)
+    boundaries = for {%{"type" => "continued"}, index} <- Enum.with_index(records), do: index
+    assert [first, second, third] = Enum.map(calls, & &1.index)
+    assert %{"type" => "call"} = Enum.at(records, first)
+    assert [b2, b3] = boundaries
+    assert first < b2 and b2 < second and second < b3 and b3 < third
+
     assert {:ok, %{ended: {:continued, second}}} = Sturdy.journal(ctx.store, id, segment: 1)
 
     assert {:ok, %{input: ^second, ended: {:continued, third}}} =

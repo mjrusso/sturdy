@@ -189,6 +189,7 @@ defmodule Sturdy.Preview do
   defp unknown?(ending), do: ending == :not_reached or match?({:crashed, _reason}, ending)
 
   defp execute(journal, options, input, timeout) do
+    journal = %{journal | store: nil}
     caller = self()
     deadline = deadline(timeout)
     runtime = Keyword.fetch!(options, :runtime)
@@ -198,7 +199,7 @@ defmodule Sturdy.Preview do
       spawn_monitor(fn ->
         state = %{
           journal: Journal.preview_snapshot(journal),
-          recorded: %{journal | store: nil},
+          recorded: journal,
           branches: Branches.new(),
           reached: %{},
           deadline: deadline,
@@ -321,7 +322,7 @@ defmodule Sturdy.Preview do
   defp apply_transition(journal, {:new_call, fields, _prepare?}),
     do: Journal.project_call(journal, fields)
 
-  defp apply_transition(journal, {:records, records}), do: Journal.fold(journal, records)
+  defp apply_transition(journal, {:records, records}), do: Journal.fold_unstored(journal, records)
   defp apply_transition(journal, {:catch_up, _key}), do: journal
   defp apply_transition(journal, :unchanged), do: journal
 
@@ -331,7 +332,7 @@ defmodule Sturdy.Preview do
           is_nil(Journal.outcome(state.journal, key)),
           do: entry
 
-    {:waiting, Journal.to_calls(state.journal, records, nil)}
+    {:waiting, Journal.to_calls(state.journal, records)}
   end
 
   defp result(state, outcome) do
@@ -359,7 +360,7 @@ defmodule Sturdy.Preview do
 
   defp calls_with_outcomes(records, state) do
     state.journal
-    |> Journal.to_calls(records || [], nil)
+    |> Journal.to_calls(records || [])
     |> Enum.map(&Journal.with_outcome(&1, state.journal))
   end
 

@@ -33,6 +33,15 @@ defmodule Sturdy.Call do
       it. `Sturdy.Journal.calls/1`, `Sturdy.Journal.call/2`, and preview
       reports fill in the outcome when available. Calls passed to a
       handler or sent in a `:waiting` event have `outcome: nil`.
+    * `index`: the position of the call's `call` record in the run's
+      journal, counting from 0 across all segments, or `nil` for a call
+      the journal doesn't hold yet, including one passed to
+      `c:Sturdy.Handler.prepare/2`.
+    * `outcome_index`: the index of the `result`, `timeout`, or `signal`
+      record that resolved the call. It can precede `index`, for example
+      when a signal arrives before its wait. It is `nil` if the call has
+      no outcome or the preview computed the outcome without a stored
+      outcome record.
 
   The `store` field is internal. Pass the original recorded external call to
   `Sturdy.complete/3` or `Sturdy.put_data/2`. Calls from
@@ -58,7 +67,9 @@ defmodule Sturdy.Call do
           store: Sturdy.Store.t() | nil,
           resumed?: boolean(),
           outcome: Sturdy.Journal.outcome() | nil,
-          outcome_deps: [String.t()]
+          outcome_deps: [String.t()],
+          index: non_neg_integer() | nil,
+          outcome_index: non_neg_integer() | nil
         }
 
   @enforce_keys [:run_id, :segment, :key, :kind, :name, :args, :branch]
@@ -77,6 +88,8 @@ defmodule Sturdy.Call do
     :exclusive,
     :store,
     :outcome,
+    :index,
+    :outcome_index,
     outcome_deps: [],
     deps: [],
     data: %{},

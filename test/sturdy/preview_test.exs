@@ -118,7 +118,7 @@ defmodule Sturdy.PreviewTest do
     {:ok, preview} = preview(ctx, :wait)
 
     assert [
-             %{position: 0, outcome: {:ok, "first"}},
+             %{position: 0, index: nil, outcome: {:ok, "first"}, outcome_index: 0},
              %{position: 1, outcome: nil} = blocked
            ] = current(preview).new_calls
 
@@ -147,7 +147,7 @@ defmodule Sturdy.PreviewTest do
                entry: {__MODULE__, :clock}
              )
 
-    assert [%Sturdy.Call{kind: :now, at: nil} = clock] =
+    assert [%Sturdy.Call{kind: :now, at: nil, index: nil, outcome_index: nil} = clock] =
              current(preview).new_calls
 
     assert current(preview).outcome == {:waiting, [clock]}
@@ -172,7 +172,7 @@ defmodule Sturdy.PreviewTest do
     assert current(preview).outcome == {:returned, 123}
 
     # The clock's result is folded only in the preview.
-    assert [%{key: ^key, outcome: {:ok, 123}}] =
+    assert [%{key: ^key, index: 0, outcome: {:ok, 123}, outcome_index: nil}] =
              current(preview).reused
 
     assert {:ok, [^call], _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
@@ -196,7 +196,7 @@ defmodule Sturdy.PreviewTest do
     :ok = Sturdy.signal(ctx.store, ctx.id, "approval", "first")
 
     {:ok, preview} = preview(ctx, :wait)
-    assert [%{key: ^key, outcome: {:ok, "first"}}] = current(preview).pending
+    assert [%{key: ^key, outcome: {:ok, "first"}, outcome_index: 2}] = current(preview).pending
     assert [%{position: 1} = blocked] = current(preview).new_calls
     assert current(preview).outcome == {:waiting, [blocked]}
     assert preview.cursor == 3

@@ -499,7 +499,7 @@ defmodule Sturdy.Worker do
 
   defp serve(state, ref, plan, {:wait, branches}) do
     key = plan.entry["key"]
-    call = Journal.to_call(state.journal, Journal.recorded(state.journal, key), state.store)
+    call = Journal.to_call(state.journal, Journal.recorded(state.journal, key))
     call = %{call | branch: plan.branch, resumed?: plan.origin == :recorded}
     target = {plan.branch, ref, call.kind != :sleep}
 
@@ -843,7 +843,7 @@ defmodule Sturdy.Worker do
     |> Enum.map(fn {key, {branch, _ref, _poll?}} ->
       %{Journal.recorded(state.journal, key) | "branch" => branch}
     end)
-    |> then(&Journal.to_calls(state.journal, &1, state.store))
+    |> then(&Journal.to_calls(state.journal, &1))
   end
 
   defp claim(state, retries_left) do

@@ -15,8 +15,9 @@ defmodule Sturdy.Journal do
     * `count`: the number of records folded, across all segments. A
       journal of the same run with a larger `count` has read more records.
 
-  Read the calls with `calls/1`, `pending/1`, `call/2`, and `outcome/2`.
-  The other fields are internal.
+  Positions in the journal count from 0 across all segments. Read the
+  calls with `calls/1`, `pending/1`, `call/2`, and `outcome/2`. The other
+  fields are internal.
 
   ## Segments
 
@@ -116,7 +117,8 @@ defmodule Sturdy.Journal do
   @wait "sturdy.next_signal"
   @keyed ~w(call result data timeout wait_resumed)
 
-  @type outcome :: {:ok, term()} | {:error, term()} | :timeout
+  @type outcome ::
+          {:ok, Sturdy.Runtime.json_value()} | {:error, Sturdy.Runtime.json_value()} | :timeout
 
   @typedoc """
   A folded journal. Only `run_id`, `segment`, `program_version`, `input`,
@@ -127,11 +129,13 @@ defmodule Sturdy.Journal do
           store: Sturdy.Store.t() | nil,
           segment: pos_integer(),
           count: non_neg_integer(),
+          record_index: non_neg_integer() | nil,
           calls: %{String.t() => map()},
           holders: %{
             {String.t(), Key.branch(), non_neg_integer()} => {non_neg_integer(), Key.branch()}
           },
-          outcomes: %{String.t() => {outcome(), [String.t()]}},
+          outcomes: %{String.t() => {outcome(), [String.t()], non_neg_integer() | nil}},
+          call_indexes: %{String.t() => non_neg_integer()},
           signals: %{String.t() => :queue.queue({non_neg_integer(), term()})},
           signal_ids: MapSet.t(String.t()),
           queued: %{String.t() => :queue.queue(String.t())},
@@ -152,9 +156,11 @@ defmodule Sturdy.Journal do
             store: nil,
             segment: 1,
             count: 0,
+            record_index: nil,
             calls: %{},
             holders: %{},
             outcomes: %{},
+            call_indexes: %{},
             signals: %{},
             signal_ids: MapSet.new(),
             queued: %{},
@@ -174,6 +180,16 @@ defmodule Sturdy.Journal do
   @spec fold(t(), [map()]) :: t()
   def fold(journal, records) do
     elem(fold_decisions(journal, records), 0)
+  rescue
+    error in InvalidRecord -> reraise ArgumentError, error.message, __STACKTRACE__
+  end
+
+  @doc false
+  # Folds records that aren't in the store, such as a preview's clock
+  # results, with no journal index.
+  @spec fold_unstored(t(), [map()]) :: t()
+  def fold_unstored(journal, records) do
+    Enum.reduce(records, journal, &(&2 |> advance(&1, nil) |> elem(0)))
   rescue
     error in InvalidRecord -> reraise ArgumentError, error.message, __STACKTRACE__
   end
@@ -272,8 +288,13 @@ defmodule Sturdy.Journal do
     end)
   end
 
-  defp advance(journal, record) do
-    {next, decided} = fold_record(journal, record)
+  defp advance(journal, record), do: advance(journal, record, journal.count)
+
+  # `index` is the record's position in the store, or `nil` for a record
+  # that isn't stored. Calls, outcomes, and signals the record
+  # adds take it as their index.
+  defp advance(journal, record, index) do
+    {next, decided} = fold_record(%{journal | record_index: index}, record)
     {%{next | count: journal.count + 1}, decided}
   end
 
@@ -283,7 +304,7 @@ defmodule Sturdy.Journal do
   """
   @spec outcome(t(), String.t()) :: {outcome(), [String.t()]} | nil
   def outcome(journal, key) do
-    Map.get(journal.outcomes, key)
+    with {outcome, deps, _index} <- Map.get(journal.outcomes, key), do: {outcome, deps}
   end
 
   @doc """
@@ -293,7 +314,7 @@ defmodule Sturdy.Journal do
   """
   @spec call(t(), String.t()) :: Call.t() | nil
   def call(journal, key) do
-    if record = recorded(journal, key), do: hd(read_calls(journal, [record]))
+    if record = recorded(journal, key), do: with_outcome(to_call(journal, record), journal)
   end
 
   @doc false
@@ -306,7 +327,7 @@ defmodule Sturdy.Journal do
 
   defp read_calls(journal, records) do
     journal
-    |> to_calls(records, journal.store)
+    |> to_calls(records)
     |> Enum.map(&with_outcome(&1, journal))
   end
 
@@ -314,8 +335,8 @@ defmodule Sturdy.Journal do
   @spec with_outcome(Call.t(), t()) :: Call.t()
   def with_outcome(call, journal) do
     case journal.outcomes[call.key] do
-      {outcome, deps} ->
-        %{call | outcome: outcome, outcome_deps: deps}
+      {outcome, deps, index} ->
+        %{call | outcome: outcome, outcome_deps: deps, outcome_index: index}
 
       nil ->
         call
@@ -323,16 +344,17 @@ defmodule Sturdy.Journal do
   end
 
   @doc false
-  @spec to_call(t(), map(), Sturdy.Store.t() | nil) :: Call.t()
-  def to_call(journal, record, store) do
-    Call.from_record(record, journal.run_id, store)
+  @spec to_call(t(), map()) :: Call.t()
+  def to_call(journal, record) do
+    call = Call.from_record(record, journal.run_id, journal.store)
+    %{call | index: journal.call_indexes[call.key]}
   end
 
   @doc false
-  @spec to_calls(t(), [map()], Sturdy.Store.t() | nil) :: [Call.t()]
-  def to_calls(journal, records, store) do
+  @spec to_calls(t(), [map()]) :: [Call.t()]
+  def to_calls(journal, records) do
     records
-    |> Enum.map(&to_call(journal, &1, store))
+    |> Enum.map(&to_call(journal, &1))
     |> Enum.sort_by(&{&1.branch, &1.position})
   end
 
@@ -543,6 +565,7 @@ defmodule Sturdy.Journal do
 
       Record.validate_call!(call)
       journal = put_in(journal.calls[key], call)
+      journal = put_in(journal.call_indexes[key], journal.record_index)
       reserve_call(journal, call)
     end
   end
@@ -612,7 +635,7 @@ defmodule Sturdy.Journal do
     carried =
       Map.take(
         journal,
-        ~w(run_id store count signals signal_ids selection_generation)a
+        ~w(run_id store count record_index signals signal_ids selection_generation)a
       )
 
     %__MODULE__{segment: record["segment"], input: record["state"]}
@@ -666,13 +689,13 @@ defmodule Sturdy.Journal do
           journal
       end
 
-    decide(journal, key, outcome, deps)
+    decide(journal, key, outcome, deps, journal.record_index)
   end
 
   defp start_wait(journal, key, topic) do
     case take_first(journal.signals, topic) do
-      {:ok, {_position, value}, signals} ->
-        decide(%{journal | signals: signals}, key, {:ok, value}, [])
+      {:ok, {index, value}, signals} ->
+        decide(%{journal | signals: signals}, key, {:ok, value}, [], index)
 
       :empty ->
         {%{journal | queued: enqueue(journal.queued, topic, key)}, nil}
@@ -682,10 +705,11 @@ defmodule Sturdy.Journal do
   defp take_signal(journal, topic, value) do
     case take_first(journal.queued, topic) do
       {:ok, key, queued} ->
-        decide(%{journal | queued: queued}, key, {:ok, value}, [])
+        decide(%{journal | queued: queued}, key, {:ok, value}, [], journal.record_index)
 
       :empty ->
-        {%{journal | signals: enqueue(journal.signals, topic, {journal.count, value})}, nil}
+        signal = {journal.record_index, value}
+        {%{journal | signals: enqueue(journal.signals, topic, signal)}, nil}
     end
   end
 
@@ -709,6 +733,6 @@ defmodule Sturdy.Journal do
     end
   end
 
-  defp decide(journal, key, outcome, deps),
-    do: {put_in(journal.outcomes[key], {outcome, deps}), key}
+  defp decide(journal, key, outcome, deps, index),
+    do: {put_in(journal.outcomes[key], {outcome, deps, index}), key}
 end

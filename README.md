@@ -347,6 +347,10 @@ journal while a run's worker is running or stopped.
   outcomes, or `call/2` to look up one key. Pass `segment: n` to read an
   earlier segment.
 
+Each `Sturdy.Call` has an `index`, the position of its `call` record in
+the run's journal, and an `outcome_index`, the position of the record that
+supplied its outcome. Positions count from 0 across all segments.
+
 ### Handle worker events
 
 The worker's owner receives `{:sturdy, worker_pid, run_id, event}` messages.

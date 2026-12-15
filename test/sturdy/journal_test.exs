@@ -169,6 +169,37 @@ defmodule Sturdy.JournalTest do
            ]
   end
 
+  describe "a call's indexes" do
+    defp indexes(records, key) do
+      call = Journal.call(Journal.fold(Journal.new(), records), key)
+      {call.index, call.outcome_index}
+    end
+
+    test "point to its call record and to the result or timeout that ended it" do
+      result = Sturdy.Journal.Record.result(1, "a", {:ok, 1}, [])
+      timed = Records.call("t", "prompt", %{}, %{"timeout" => 10, "position" => 1})
+
+      assert indexes([Records.call("a", "prompt", %{}), signal("x"), result], "a") == {0, 2}
+      assert indexes([timed, signal("x"), timeout("t")], "t") == {0, 2}
+      assert indexes([result, signal("x"), Records.call("a", "prompt", %{})], "a") == {2, 0}
+    end
+
+    test "point to the signal a wait took, whenever it was sent" do
+      edit = %{"type" => "edit", "program_version" => "v2"}
+      resumed = Sturdy.Journal.Record.wait_resumed(1, "w")
+
+      assert indexes([wait("w"), signal("yes")], "w") == {0, 1}
+      assert indexes([signal("yes"), signal("no", "other"), wait("w")], "w") == {2, 0}
+      assert indexes([wait("w"), edit, signal("yes"), resumed], "w") == {0, 2}
+    end
+
+    test "leave the outcome index unset for a pending call" do
+      journal = Journal.fold(Journal.new(), [signal("x", "other"), wait("w")])
+      assert [%{index: 1, outcome: nil, outcome_index: nil}] = Journal.pending(journal)
+      assert [%{index: 1, outcome_index: nil}] = Journal.calls(journal)
+    end
+  end
+
   test "projected calls apply wait and reservation effects without entering stored calls" do
     stored = Records.call("stored", "prompt", %{})
     journal = Journal.fold(Journal.new(), [stored, signal("approved")])

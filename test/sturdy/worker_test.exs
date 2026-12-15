@@ -1038,6 +1038,54 @@ defmodule Sturdy.WorkerTest do
     start(ctx, :one_call, input, entry: {__MODULE__, :one_call}, handler: {ReturningHandler, nil})
   end
 
+  describe "call indexes" do
+    test "are set on calls a handler receives and on calls in a waiting event", ctx do
+      id = ctx.id
+      start(ctx, :writers_and_judge)
+
+      dispatched =
+        for _ <- 1..3 do
+          assert_receive {:dispatched, call}
+          call
+        end
+
+      assert_receive {:sturdy, _, ^id, {:waiting, waiting}}
+
+      {:ok, journal} = Sturdy.journal(ctx.store, id)
+      indexes = Map.new(Sturdy.Journal.calls(journal), &{&1.key, &1.index})
+
+      for call <- dispatched ++ waiting do
+        assert is_integer(call.index)
+        assert {call.index, call.outcome_index} == {indexes[call.key], nil}
+      end
+    end
+
+    test "place each parallel_map between the parent calls before and after it", ctx do
+      start(ctx, :nested_fan_outs, %{}, handler: {EchoHandler, nil})
+      assert_receive {:sturdy, _, _id, {:returned, "after"}}
+
+      {:ok, journal} = Sturdy.journal(ctx.store, ctx.id)
+      calls = Sturdy.Journal.calls(journal)
+      index = Map.new(calls, &{&1.args["agent"], &1.index})
+
+      under = fn parent ->
+        for call <- calls,
+            length(call.branch) > length(parent),
+            Enum.take(call.branch, length(parent)) == parent,
+            do: call.index
+      end
+
+      for {parent, before, later} <- [
+            {[], "before", "after"},
+            {[[0, 0]], "before-0", "after-0"},
+            {[[0, 1]], "before-1", "after-1"}
+          ] do
+        assert index[before] < Enum.min(under.(parent))
+        assert index[later] > Enum.max(under.(parent))
+      end
+    end
+  end
+
   describe "options" do
     test "a handler that completes inside dispatch/2 causes no waiting event", ctx do
       for handler <- [EchoHandler, CompletingHandler] do

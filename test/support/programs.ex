@@ -20,6 +20,21 @@ defmodule Sturdy.Programs do
     [first, second]
   end
 
+  # Calls before and after a parallel_map, in the main branch and in each
+  # item.
+  def nested_fan_outs(input) do
+    report(input)
+    ok!(call("prompt", %{"agent" => "before"}))
+
+    parallel_map([0, 1], fn item ->
+      ok!(call("prompt", %{"agent" => "before-#{item}"}))
+      parallel_map([0, 1], &ok!(call("prompt", %{"agent" => "inner-#{item}-#{&1}"})))
+      ok!(call("prompt", %{"agent" => "after-#{item}"}))
+    end)
+
+    ok!(call("prompt", %{"agent" => "after"}))
+  end
+
   def same_calls_twice(input) do
     report(input)
     first = parallel_map([1, 2], fn _item -> ok!(call("prompt", %{"agent" => "same"})) end)
