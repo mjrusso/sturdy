@@ -57,8 +57,8 @@ defmodule Sturdy.Replay do
   end
 
   defp plan_request(_journal, branches, {:fork, branch, count}) do
-    with {:ok, children, branches} <- Branches.fork(branches, branch, count),
-         do: {:fork, children, branches}
+    with {:ok, children, parallel, branches} <- Branches.fork(branches, branch, count),
+         do: {:fork, children, parallel, branches}
   end
 
   defp plan_request(_journal, branches, {:join, branch, children}) do

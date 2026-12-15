@@ -1,7 +1,6 @@
 defmodule Sturdy.Key do
   @moduledoc """
-  The key a call's result is stored under, and the canonical JSON it is built
-  from.
+  Identifies a call within a segment so replay can find its outcome.
 
   Matching keys identify recorded outcomes. Editing only `timeout:` or
   `exclusive:` keeps the same key. A pending call keeps the deadline
@@ -9,13 +8,13 @@ defmodule Sturdy.Key do
   call's `exclusive:` value changes. Version 1 hashes these parts:
 
     * `branch`: the branch that made the call. The program's main process is
-      `[]`. The items of a branch's `p`-th `parallel_map` call (counting from
-      0) are `branch ++ [[p, i]]`, `i` being the item's index.
+      `[]`. Item `i` of the branch's `p`-th nonempty `parallel_map` runs in
+      `branch ++ [[p, i]]`. Both indexes start at 0.
     * `fingerprint`: the SHA-256 of the canonical JSON of `[name, args]`, in
       lowercase hex.
     * `deps`: the dependency IDs of every result the branch has received,
-      sorted and without duplicates. A branch starts with its parent's, and
-      the parent takes on its branches' when `parallel_map` returns.
+      sorted and deduplicated. Each branch inherits its parent's IDs.
+      When `parallel_map` returns, the parent collects every branch's IDs.
     * `n`: how many calls with the same fingerprint the branch made before
       this one.
 
@@ -28,12 +27,11 @@ defmodule Sturdy.Key do
 
   ## Canonical JSON
 
-  Object keys are sorted by their UTF-8 bytes, there is no whitespace,
-  strings are escaped as `JSON.encode!/1` escapes them, and floats are written
-  in their shortest round-trip form. Atom keys and atom values other than
-  `nil`, `true`, and `false` are written as strings, as `JSON` writes them, so
-  `%{a: 1}` and `%{"a" => 1}` have the same fingerprint; `n` keeps two such
-  calls apart.
+  Sturdy sorts object keys by UTF-8 byte order, omits whitespace, escapes
+  strings with `JSON.encode!/1`, and writes floats in their shortest
+  round-trip form. Atom keys become strings, so `%{a: 1}` and `%{"a" => 1}`
+  have the same fingerprint. Atom values also become strings except for
+  `nil`, `true`, and `false`.
   """
 
   @version 1

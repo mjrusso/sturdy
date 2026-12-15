@@ -61,13 +61,13 @@ defmodule Sturdy.Branches do
   end
 
   @spec fork(t(), Key.branch(), pos_integer()) ::
-          {:ok, [Key.branch()], t()} | {:error, String.t()}
+          {:ok, [Key.branch()], non_neg_integer(), t()} | {:error, String.t()}
   def fork(branches, branch, count) when is_integer(count) and count > 0 do
     with {:ok, current} <- running(branches, branch) do
       children = for index <- 0..(count - 1), do: branch ++ [[current.parallel, index]]
       branches = Map.merge(branches, Map.new(children, &{&1, fresh(current.deps, branch)}))
       parent = %{current | parallel: current.parallel + 1, status: {:joining, children, count}}
-      {:ok, children, %{branches | branch => parent}}
+      {:ok, children, current.parallel, %{branches | branch => parent}}
     end
   end
 

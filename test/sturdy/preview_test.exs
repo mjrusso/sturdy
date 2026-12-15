@@ -110,6 +110,7 @@ defmodule Sturdy.PreviewTest do
     {:ok, preview} = preview(ctx, :chain)
     assert agents(current(preview).reused) == ["a"]
     assert agents(current(preview).pending) == ["b"]
+    assert named_steps(current(preview)) == %{[] => [{:call, "a"}, {:call, "b"}]}
   end
 
   test "preview consumes each buffered signal once and leaves the journal intact", ctx do
@@ -341,6 +342,15 @@ defmodule Sturdy.PreviewTest do
     assert [{branch, "agent:shared"}] =
              Enum.map(current(preview).new_calls, &{&1.branch, &1.exclusive})
 
+    [refused] = [[[0, 0]], [[0, 1]]] -- [branch]
+    [%{key: key}] = current(preview).new_calls
+
+    assert current(preview).steps == %{
+             [] => [{:parallel_map, 0, 2}],
+             branch => [{:call, key}],
+             refused => []
+           }
+
     assert {:raised, message} = current(preview).outcome
     assert message =~ "agent:shared is used by branch #{inspect(branch)}"
     assert {:ok, [], 0} = Sturdy.Store.load(ctx.store, ctx.id, nil)
@@ -405,6 +415,69 @@ defmodule Sturdy.PreviewTest do
     assert agents(current(preview).reused) == ["writer-a", "writer-b", "writer-c"]
     assert agents(current(preview).pending) == ["judge"]
     assert current(preview).outcome == {:waiting, current(preview).pending}
+  end
+
+  describe "steps" do
+    test "list each branch's calls and parallel_map calls in program order", ctx do
+      run_to_end(ctx, :nested_fan_outs, List.duplicate("reply", 10))
+      {:ok, preview} = preview(ctx, :nested_fan_outs)
+
+      inner = fn item ->
+        for i <- 0..1, do: {[[0, item], [0, i]], [{:call, "inner-#{item}-#{i}"}]}
+      end
+
+      assert named_steps(current(preview)) ==
+               Map.new(
+                 [
+                   {[], [{:call, "before"}, {:parallel_map, 0, 2}, {:call, "after"}]},
+                   {[[0, 0]], [{:call, "before-0"}, {:parallel_map, 0, 2}, {:call, "after-0"}]},
+                   {[[0, 1]], [{:call, "before-1"}, {:parallel_map, 0, 2}, {:call, "after-1"}]}
+                 ] ++ inner.(0) ++ inner.(1)
+               )
+    end
+
+    test "include parallel_map items that make no calls", ctx do
+      run_to_end(ctx, :empty_items, ["only", "after"])
+      {:ok, preview} = preview(ctx, :empty_items)
+
+      assert named_steps(current(preview)) == %{
+               [] => [{:parallel_map, 0, 2}, {:parallel_map, 1, 2}, {:call, "after"}],
+               [[0, 0]] => [],
+               [[0, 1]] => [{:call, "only"}],
+               [[1, 0]] => [],
+               [[1, 1]] => []
+             }
+    end
+
+    test "give the edited code's order where position and index don't", ctx do
+      start(ctx, :writers_and_judge)
+      for _writer <- 1..3, do: answer(assert_dispatched(), "draft")
+      assert_dispatched("judge")
+
+      # A wait the edited code recorded at the start of the main branch,
+      # after the items' calls, and a signal for it and for each item.
+      fingerprint = Sturdy.Key.fingerprint("sturdy.next_signal", %{"topic" => "go"})
+      key = Sturdy.Key.key([], fingerprint, [], 0)
+      wait = Records.call(key, "sturdy.next_signal", %{"topic" => "go"})
+      {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, [wait], nil)
+      for _ <- 1..4, do: :ok = Sturdy.signal(ctx.store, ctx.id, "go", "go")
+
+      {:ok, preview} = preview(ctx, :waits_before_writers)
+      segment = current(preview)
+      steps = named_steps(segment)
+
+      assert steps[[]] == [{:call, "go"}, {:parallel_map, 0, 3}, {:call, "judge"}]
+      assert steps[[[0, 0]]] == [{:call, "go"}, {:call, "writer-a"}]
+
+      calls = segment.reused ++ segment.new_calls ++ segment.pending
+      [root_wait] = for call <- calls, call.key == key, do: call
+      writers = for call <- calls, call.name == "prompt", call.branch != [], do: call
+      assert Enum.all?(writers, &(&1.index < root_wait.index))
+
+      item_wait = Enum.find(calls, &(&1.branch == [[0, 0]] and &1.kind == :next_signal))
+      writer = Enum.find(writers, &(&1.branch == [[0, 0]]))
+      assert item_wait.position == writer.position
+    end
   end
 
   test "it follows a nested join while a sibling is blocked", ctx do
@@ -811,6 +884,23 @@ defmodule Sturdy.PreviewTest do
   defp current(%Preview{segments: segments}), do: List.last(segments)
 
   defp agents(calls), do: calls |> Enum.map(& &1.args["agent"]) |> Enum.sort()
+
+  # A segment's steps, with each call named by its agent or wait topic.
+  defp named_steps(segment) do
+    names =
+      Map.new(
+        segment.reused ++ segment.new_calls ++ segment.pending,
+        &{&1.key, &1.args["agent"] || &1.args["topic"]}
+      )
+
+    Map.new(segment.steps, fn {branch, steps} ->
+      {branch,
+       Enum.map(steps, fn
+         {:call, key} -> {:call, names[key]}
+         step -> step
+       end)}
+    end)
+  end
 
   defp run_to_end(ctx, program, answers) do
     start(ctx, program)

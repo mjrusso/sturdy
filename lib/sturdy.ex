@@ -232,6 +232,20 @@ defmodule Sturdy do
   def preview(options, preview_opts \\ []), do: Preview.run(options, preview_opts)
 
   @doc """
+  Previews a single segment and returns its `Sturdy.Preview.Segment`
+  report. To reconstruct the order of calls in each branch, supply the
+  code selected for that segment and read the report's `steps`.
+
+  Accepts the same worker options as `preview/2` and only `timeout:` in
+  `preview_opts`. The same errors apply, including `{:error, :unknown_segment}`
+  if the run hasn't reached the requested segment. You can't commit a
+  single-segment report.
+  """
+  @spec preview_segment(keyword(), pos_integer(), keyword()) :: Preview.segment_result()
+  def preview_segment(options, segment, preview_opts \\ []),
+    do: Preview.run_segment(options, segment, preview_opts)
+
+  @doc """
   Commits the preview's `:program_version` label for the current segment
   if its journal cursor still matches the journal head. It cancels a
   version selected with `select_next_version/1`.

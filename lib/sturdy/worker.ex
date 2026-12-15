@@ -481,7 +481,7 @@ defmodule Sturdy.Worker do
       {:reply, value, branches} ->
         send_reply(state, ref, value, branches)
 
-      {:fork, children, branches} ->
+      {:fork, children, _parallel, branches} ->
         send_reply(state, ref, children, branches)
 
       {:call, plan, branches} ->

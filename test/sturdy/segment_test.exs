@@ -11,11 +11,8 @@ defmodule Sturdy.SegmentTest do
     %{store: {Memory, agent}, id: "run-#{System.unique_integer([:positive])}"}
   end
 
-  # One review per round, with the same request each round.
   def rounds(input), do: round(input, %{"agent" => "reviewer"}, & &1)
 
-  # Edits of `rounds/1`: a different request, a state that changes from
-  # round 3, a raise when building round 2's state, and a renamed key.
   def strict_rounds(input), do: round(input, %{"agent" => "reviewer", "strict" => true}, & &1)
 
   def marked_rounds(input),
@@ -26,7 +23,6 @@ defmodule Sturdy.SegmentTest do
 
   def renamed_rounds(%{"turn" => _turn} = input), do: rounds(input)
 
-  # `rounds/1`, telling the test each time a segment starts.
   def counted_rounds(input) do
     send(Sturdy.TestProcess.whereis(input["test"]), {:segment_started, input["round"]})
     rounds(input)
@@ -43,7 +39,6 @@ defmodule Sturdy.SegmentTest do
       else: replies
   end
 
-  # Round 1 makes a call; round 2 waits for two signals.
   def signals_after_round(%{"round" => 1} = input) do
     {:ok, _reply} = call("prompt", %{"agent" => "reviewer"})
     continue_as_new(%{input | "round" => 2})
@@ -51,7 +46,7 @@ defmodule Sturdy.SegmentTest do
 
   def signals_after_round(_input), do: [next_signal("approval"), next_signal("approval")]
 
-  # The same request each round; in round 1 it times out quickly.
+  # Both rounds need the same call key to test a late completion.
   def timed_out_round(%{"round" => 1} = input) do
     :timeout = call("prompt", %{"agent" => "reviewer"}, timeout: 50)
     continue_as_new(%{input | "round" => 2})
@@ -157,7 +152,7 @@ defmodule Sturdy.SegmentTest do
     assert {:error, {:journal, _message}} = Sturdy.journal(ctx.store, ctx.id, segment: 1)
   end
 
-  test "continue_as_new fails the run from a branch or with a state outside the payload format",
+  test "continue_as_new rejects calls from branches and invalid state",
        ctx do
     for {program, message} <- [
           continue_from_branch: "only from the program's main process",
@@ -171,7 +166,7 @@ defmodule Sturdy.SegmentTest do
     end
   end
 
-  test "a worker that fails to record the end of a segment leaves one boundary", ctx do
+  test "recovery writes exactly one continued record after an unconfirmed append", ctx do
     {Memory, memory} = ctx.store
 
     # Prefix 0: the record isn't written. Prefix 1: written, status unknown.
@@ -208,7 +203,7 @@ defmodule Sturdy.SegmentTest do
     assert_receive {:sturdy, _, ^id, {:returned, ["before", "after"]}}
   end
 
-  test "a late result for a call in an earlier segment doesn't answer the same call", ctx do
+  test "a late result cannot resolve a call with the same key in a later segment", ctx do
     id = ctx.id
     start(ctx, :timed_out_round, %{round: 1}, entry: {__MODULE__, :timed_out_round})
     first = assert_dispatched()
@@ -221,7 +216,7 @@ defmodule Sturdy.SegmentTest do
     assert_receive {:sturdy, _, ^id, {:returned, "current"}}
   end
 
-  test "a preview runs the current segment from its input and ends where it continues",
+  test "a preview uses the current input and stops at continue_as_new",
        ctx do
     assert {:ok, %Sturdy.Preview{segments: [%{outcome: {:continued, %{"round" => 2}}}]}} =
              Sturdy.preview(options(ctx, :continue_now, %{}))
@@ -279,7 +274,7 @@ defmodule Sturdy.SegmentTest do
              Sturdy.select_next_version(%{preview | program_version: "v2"})
   end
 
-  describe "a preview of earlier segments" do
+  describe "segment previews" do
     setup ctx do
       start(ctx, :rounds, %{round: 1, last: 3})
       for round <- 1..2, do: answer(assert_dispatched(), "reply #{round}")
@@ -287,7 +282,7 @@ defmodule Sturdy.SegmentTest do
       :ok = stop_supervised(ctx.id)
     end
 
-    test "reports a changed request and the recorded one it didn't reach in each round",
+    test "each round shows the new request and the original request it replaced",
          ctx do
       assert {:ok, preview} = preview(ctx, :strict_rounds)
       assert %{current: 3, unknown_at: 1, diverges_at: nil} = preview
@@ -303,7 +298,7 @@ defmodule Sturdy.SegmentTest do
       assert :ok = Sturdy.commit_edit(preview)
     end
 
-    test "names the first segment the new code ends with a different state", ctx do
+    test "diverges_at identifies the first change in continuation state", ctx do
       assert {:ok, preview} = preview(ctx, :marked_rounds)
       assert %{diverges_at: 2, unknown_at: nil} = preview
 
@@ -313,7 +308,7 @@ defmodule Sturdy.SegmentTest do
       assert Enum.all?(preview.segments, &(&1.new_calls == [] and &1.not_reached == []))
     end
 
-    test "counts a raise on recorded outcomes as a known difference", ctx do
+    test "an exception counts as a known difference", ctx do
       assert {:ok, %{diverges_at: 1, unknown_at: nil} = preview} =
                preview(ctx, :failing_rounds)
 
@@ -321,13 +316,21 @@ defmodule Sturdy.SegmentTest do
       assert message =~ "no"
     end
 
-    test "runs the segments from from: to the current one", ctx do
+    test "the from option includes the requested segment through the current one", ctx do
       assert {:ok, preview} = preview(ctx, :marked_rounds, from: 2)
       assert [%{segment: 2}, %{segment: 3}] = Enum.map(preview.segments, & &1.recorded)
       assert {:error, :unknown_segment} = preview(ctx, :marked_rounds, from: 4)
     end
 
-    test "runs the current segment only by default, and shows when its input doesn't fit",
+    test "preview_segment returns one report and rejects unknown segments", ctx do
+      assert {:ok, %Sturdy.Preview.Segment{recorded: %{segment: 1}, ending: :same}} =
+               Sturdy.preview_segment(edit_options(ctx, :marked_rounds), 1)
+
+      assert {:error, :unknown_segment} =
+               Sturdy.preview_segment(edit_options(ctx, :marked_rounds), 4)
+    end
+
+    test "the default preview reports an input pattern mismatch in the current segment",
          ctx do
       assert {:ok, %{segments: [current]}} = preview(ctx, :renamed_rounds, [])
       assert %{recorded: %{segment: 3}, outcome: {:raised, message}} = current
@@ -335,13 +338,13 @@ defmodule Sturdy.SegmentTest do
     end
   end
 
-  describe "a version selected for the next segment" do
+  describe "select_next_version/1" do
     setup ctx do
       worker = start(ctx, :rounds, %{round: 1, last: 3})
       %{worker: worker, call: assert_dispatched()}
     end
 
-    test "stops the worker at the boundary for a worker on that version to continue", ctx do
+    test "stops the worker when the new version takes effect", ctx do
       id = ctx.id
       monitor = Process.monitor(ctx.worker)
       {:ok, preview} = preview_version(ctx, "v2")
@@ -367,7 +370,7 @@ defmodule Sturdy.SegmentTest do
       assert Sturdy.Journal.next_version(first) == "v2"
     end
 
-    test "with a preview whose version was changed is a separate selection", ctx do
+    test "treats a different version on the same preview as a new selection", ctx do
       {:ok, current} = preview_version(ctx, "v1")
       assert {:error, :same_program_version} = Sturdy.select_next_version(current)
       assert :ok = Sturdy.select_next_version(%{current | program_version: "v2"})
@@ -377,7 +380,7 @@ defmodule Sturdy.SegmentTest do
       assert_receive {:sturdy, _, _id, {:next_version, "v2"}}
     end
 
-    test "of an invalid version raises and records nothing", ctx do
+    test "rejects an invalid version before writing to the journal", ctx do
       {:ok, preview} = preview_version(ctx, "v2")
       {:ok, before} = Sturdy.journal(ctx.store, ctx.id)
 
@@ -391,7 +394,7 @@ defmodule Sturdy.SegmentTest do
       assert count == before.count
     end
 
-    test "loses to a newer one and to the end of the segment", ctx do
+    test "rejects stale selections and preserves the original decision on retry", ctx do
       id = ctx.id
       {:ok, older} = preview_version(ctx, "v2")
       {:ok, newer} = preview_version(ctx, "v3")
@@ -417,7 +420,7 @@ defmodule Sturdy.SegmentTest do
       assert {:error, :same_program_version} = Sturdy.select_next_version(same)
     end
 
-    test "is cancelled by an edit to the current segment", ctx do
+    test "an edit cancels the pending selection", ctx do
       id = ctx.id
       {:ok, selected} = preview_version(ctx, "v2")
       assert :ok = Sturdy.select_next_version(selected)
@@ -437,14 +440,14 @@ defmodule Sturdy.SegmentTest do
     end
   end
 
-  describe "a version selected for the next segment, racing the boundary" do
+  describe "concurrent selection and continuation" do
     setup ctx do
       worker = start(ctx, :rounds, %{round: 1, last: 3})
       {Sturdy.Store.Memory, memory} = ctx.store
       %{worker: worker, memory: memory, call: assert_dispatched()}
     end
 
-    test "refuses the claim of a worker that read the run before the switch", ctx do
+    test "a worker with a stale snapshot cannot take over after a version change", ctx do
       id = ctx.id
       test = self()
       {:ok, preview} = preview_version(ctx, "v2")
@@ -475,7 +478,8 @@ defmodule Sturdy.SegmentTest do
       refute_received {:sturdy, ^current, ^id, :fenced}
     end
 
-    test "reports a selection the segment's end followed as made", ctx do
+    test "a selection succeeds if recorded before the segment ends, even if confirmed later",
+         ctx do
       id = ctx.id
 
       finish_segment = fn
@@ -497,7 +501,7 @@ defmodule Sturdy.SegmentTest do
     end
   end
 
-  test "a worker whose next segment another worker finished stops without running it", ctx do
+  test "a worker skips the next segment if another worker already finished it", ctx do
     id = ctx.id
     test = self()
     {Sturdy.Store.Memory, memory} = ctx.store

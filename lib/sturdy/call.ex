@@ -49,6 +49,13 @@ defmodule Sturdy.Call do
       no outcome or the preview computed the outcome without a stored
       outcome record.
 
+  ## Program order
+
+  Recorded calls keep their original `position` and `index` across edits.
+  The journal also omits `Sturdy.Program.parallel_map/2` calls. To see
+  where the edited code starts parallel branches and which calls it
+  makes in each one, read `steps` in `Sturdy.Preview.Segment`.
+
   The `store` field is internal. Pass the original recorded external call to
   `Sturdy.complete/3` or `Sturdy.put_data/2`. Calls from
   `c:Sturdy.Handler.prepare/2` and previews are read-only.

@@ -5,15 +5,14 @@ defmodule Sturdy.Journal do
 
   Its public fields:
 
-    * `run_id`.
-    * `segment`: the segment's number, counting from 1.
-    * `program_version`: the version the segment is selected to run.
-    * `versions`: the versions selected for the segment, in order. A
-      version can be replaced before a worker runs it. Each
-      entry is `{version, index}`, where `index` is the position in the
-      run's journal of the record that selected the version: a `start`,
-      `edit`, or `continued` record. A call whose `Sturdy.Call` `index` is
-      larger was first recorded under that version or a later one.
+    * `run_id`: the run's ID in the store.
+    * `segment`: the segment number, starting at 1.
+    * `program_version`: the version currently selected for this segment,
+      or `nil` before the first selection.
+    * `versions`: a list of `{version, index}` pairs in selection order.
+      Each index points to the `start`, `edit`, or `continued` record that
+      selected that version. A later edit can replace a version before
+      a worker runs it.
     * `input`: the segment's recorded input, or `:unrecorded` before the
       first worker starts the run.
     * `ended`: `{:continued, state}` once the program continued into the
@@ -215,10 +214,8 @@ defmodule Sturdy.Journal do
   end
 
   @doc false
-  # The journals of segment `from` through segment `to`, or through the
-  # current one when `to` is nil, in order, each ended one as it was when it
-  # ended. Also returns the cursor after the last record. Every record is
-  # folded, so a bad record fails the load whichever segments are kept.
+  # Validate the entire journal even when the caller requests a single
+  # segment. The returned cursor always points past the last record.
   @spec load_segments(Sturdy.Store.t(), term(), pos_integer(), pos_integer() | nil) ::
           {:ok, [t(), ...], term()}
           | {:error, :unknown_segment | {:store, :load, term()} | {:journal, String.t()}}
@@ -319,9 +316,9 @@ defmodule Sturdy.Journal do
   end
 
   @doc """
-  The recorded call with `key`, with its outcome, or `nil`. Pass a pending
-  call to `Sturdy.complete/3` to record the outcome of work that finished
-  elsewhere.
+  Returns the call and its outcome, or `nil` if the journal has no call
+  with this key. You can pass a pending external call to `Sturdy.complete/3`.
+  Calls from a preview's `recorded` journal are read-only.
   """
   @spec call(t(), String.t()) :: Call.t() | nil
   def call(journal, key) do
@@ -387,8 +384,8 @@ defmodule Sturdy.Journal do
   end
 
   @doc """
-  The buffered signals: those no wait has taken, including ones sent
-  during earlier segments, ordered by `index`. See `Sturdy.Signal`.
+  Lists signals no wait has taken, including those from earlier segments,
+  in journal order. See `Sturdy.Signal`.
   """
   @spec signals(t()) :: [Sturdy.Signal.t()]
   def signals(journal) do
@@ -527,9 +524,9 @@ defmodule Sturdy.Journal do
     Record.validate_next_version!(record)
     %{"program_version" => version, "id" => id} = record
 
-    # A retry repeats a record's ID and needs no special case here: the
-    # repeat is always rejected, because a selection or a selecting record
-    # since the first makes it stale, and otherwise it meets the same state.
+    # After a successful selection, a retry's replaces field is stale.
+    # A rejected request stays invalid as the generation advances and
+    # each new selection gets a fresh ID.
     case Selection.decide(journal, record) do
       :selected -> {%{journal | selection: {version, id}}, nil}
       _rejected -> {journal, nil}

@@ -35,6 +35,35 @@ defmodule Sturdy.Programs do
     ok!(call("prompt", %{"agent" => "after"}))
   end
 
+  # A parallel_map with an item that makes no calls, then one whose items
+  # make none, then one over an empty list.
+  def empty_items(input) do
+    report(input)
+
+    parallel_map([0, 1], fn item ->
+      if item == 1, do: ok!(call("prompt", %{"agent" => "only"}))
+    end)
+
+    parallel_map([0, 1], fn _item -> nil end)
+    parallel_map([], fn _item -> nil end)
+    ok!(call("prompt", %{"agent" => "after"}))
+  end
+
+  # `writers_and_judge` as an edit might leave it: a wait before the
+  # parallel_map and at the start of each item.
+  def waits_before_writers(input) do
+    report(input)
+    "go" = next_signal("go")
+
+    drafts =
+      parallel_map(["a", "b", "c"], fn writer ->
+        "go" = next_signal("go")
+        ok!(call("prompt", %{"agent" => "writer-" <> writer}))
+      end)
+
+    ok!(call("prompt", %{"agent" => "judge", "drafts" => drafts}))
+  end
+
   def same_calls_twice(input) do
     report(input)
     first = parallel_map([1, 2], fn _item -> ok!(call("prompt", %{"agent" => "same"})) end)

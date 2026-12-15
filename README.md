@@ -19,7 +19,7 @@ run. You can also change the code while a run is waiting. In either case,
 you can [preview the change](#preview-and-apply-an-edit) before you apply
 it. The preview runs the new code against a copy of the run's journal and
 shows which outcomes it would reuse, which new calls it would reach, and
-whether it would finish, wait, or fail.
+whether it would return, continue as new, wait, or fail.
 
 Write the program as an Elixir function that uses `Sturdy.Program`. Your
 application supplies handlers and decides when to start workers. Programs
@@ -302,11 +302,10 @@ or every segment with `Sturdy.journals/2`.
 
 Pass `run_id:`, `entry: {module, function}`, `program_version:`, and
 `store: {module, config}` to [`Sturdy.Worker.start_link/1`][worker-api].
-Use `input:` for the argument to the program function. The input is a
-[journal payload][program-api] and the program receives it in normalized
-form: `%{item: "notebook"}` arrives as `%{"item" => "notebook"}`. The
-first worker records it in the journal, so pass references, such as
-record IDs, rather than secrets or process identifiers.
+The first worker records `input:` as a [journal payload][program-api].
+The program receives the normalized value. For example, `%{item: "notebook"}`
+becomes `%{"item" => "notebook"}`. Keep secrets out of the journal.
+Use stable references such as record IDs.
 
 Implement [`Sturdy.Store`][store-api] to keep the journal across host
 restarts. Sturdy includes an in-memory store for tests, and the
@@ -342,20 +341,26 @@ journal while a run's worker is running or stopped.
   supply a stable `id:` and reuse the same ID, topic, and value.
 - `complete/3` records the outcome of an external call. Pass the call
   from the handler, a worker event, or the journal.
-- `journal/3` reads the current segment: the selected program version,
-  how the segment ended (`ended`), and the recorded calls. Use
-  `Sturdy.Journal.calls/1` for all calls, `pending/1` for calls without
-  outcomes, or `call/2` to look up one key. `signals/1` lists the signals
-  no wait has taken yet. Pass `segment: n` to read an earlier segment.
-- `journals/2` reads every segment's journal from one read of the store.
-  The `versions` field lists the versions selected for the segment and
-  the journal index of each selection.
+- `journal/3` reads the current segment by default. Pass `segment: n` to
+  read an earlier segment as it was when it ended.
+- `journals/2` returns all segments in order with one store read.
 
-Each `Sturdy.Call` has an `index`, the position of its `call` record in
-the run's journal, and an `outcome_index`, the position of the record that
-supplied its outcome. Positions count from 0 across all segments.
-In calls read from a journal, `suspended?` is true for a wait that an
-edit suspended and that the edited code hasn't reached yet.
+Each journal lists the versions selected for that segment in `versions`.
+Each entry pairs a version label with the index of the record that
+selected it. The `ended` field is `nil` until the segment continues as new
+or the program returns.
+
+Use `Sturdy.Journal.calls/1` for all recorded calls, `pending/1` for calls
+without outcomes, and `call/2` for one call by key. A wait
+marked `suspended?` can't consume signals until the edited code reaches
+it. Use `signals/1` to list buffered signals.
+
+On a recorded call, `index` points to the call record and `outcome_index`
+points to the record that resolved it, if any. Indexes start at 0 and
+count across all segments. For example, a signal can arrive before the
+program asks for it, so a wait's `outcome_index` can be smaller than its
+`index`. To see the order of calls within a branch, read the preview's
+`steps`.
 
 ### Handle worker events
 
@@ -469,9 +474,10 @@ segment](#change-the-code-for-the-next-segment).
    current segment. Check its `outcome` for a return, a failure,
    `{:continued, state}`, or `{:waiting, calls}`. Use `reused` and `new_calls`
    to see which outcomes carried over and which requests are new. The
-   preview uses outcomes and signals from the snapshot. A live worker
-   can go further when a new outcome arrives or it records a timeout.
-   See [`Sturdy.Preview`][preview-api].
+   `steps` field shows where each branch makes calls and starts
+   `parallel_map` branches. A live worker can go further than the preview
+   when a new outcome arrives or a deadline passes. See
+   [`Sturdy.Preview`][preview-api].
 4. **Commit the preview.** `Sturdy.commit_edit/1` accepts any preview
    outcome. The store checks the journal cursor, selects the new version,
    and fences earlier workers in one operation. If the journal has changed,
@@ -516,20 +522,24 @@ See [`Sturdy.Journal`][journal-api] for the record format.
 
 ### Preview earlier segments
 
-For a program that [continues as new](#run-a-long-running-loop), pass
-`from: 1` to `Sturdy.preview/2` to also see what the replacement would
-have done in earlier rounds. Each segment runs separately from its
-recorded input, against a copy of its own journal, and uses only the
-outcomes the run recorded. The preview runs every segment from `from:` to
-the current one.
+By default, `Sturdy.preview(options)` runs the replacement against the
+current segment. To include earlier segments, pass the first segment
+number, for example `Sturdy.preview(options, from: 1)`. Each segment
+starts a fresh runtime with its own recorded input. A change to the
+outcome of one round won't change the input to the next preview.
 
-Each `Sturdy.Preview.Segment` report has an `ending` that compares the
-new code with the recorded round: `:same`, a known difference such as
-`{:different_state, state}`, or an unknown ending such as `:not_reached`
-when the new code makes a request the run never sent. The preview's
-`diverges_at` and `unknown_at` name the first segment of each kind.
+Each report's `ending` compares the preview with the recorded outcome.
+For example, `:same` means both versions returned the same value or
+continued with the same state. If the preview stops
+at an unresolved call, the ending of a finished segment is `:not_reached`.
+The report for an unfinished segment always has `ending: :current`.
 
-Each segment starts its own runtime, so on a long run pass a later `from:`.
+`preview.diverges_at` identifies the first segment with a known difference.
+`preview.unknown_at` identifies the first segment whose ending the
+preview couldn't determine. Either field can be `nil`.
+
+To inspect just one segment, use `Sturdy.preview_segment(options, n)`.
+Its report includes the branch steps and can't be committed.
 
 ### Change the code for the next segment
 
@@ -639,31 +649,25 @@ compiler returns `{:error, {:check, refusals}}`. Format each refusal with
 `Sturdy.Check.format/1`. The [approval example][approval-clock-check]
 shows the diagnostic for a direct clock read.
 
-By default, the checker refuses `x.field` when Elixir emits a fallback that
-calls a function if `x` is a module. For example, this access is refused
-because `order` could be a module.
+By default, the checker rejects `order.total` when Elixir generates a
+fallback that could call `total/0` on a module named by `order`. Sturdy
+also converts atom keys in the program's input to strings, so the key
+for the order total is `"total"`.
+
+Match on the string key in the function head. A missing key raises
+`FunctionClauseError`.
 
 ```elixir
-def run(order) do
-  Sturdy.Program.call("charge", %{"amount" => order.total})
-end
-```
-
-Match on the map to read the field directly. This function head raises
-`FunctionClauseError` if the key is missing.
-
-```elixir
-def run(%{total: total}) do
+def run(%{"total" => total}) do
   Sturdy.Program.call("charge", %{"amount" => total})
 end
 ```
 
-Use `Map.fetch!/2` to keep the `KeyError` that a missing map key raises
-with `x.field`.
+Use `Map.fetch!/2` if you want a missing key to raise `KeyError`.
 
 ```elixir
 def run(order) do
-  Sturdy.Program.call("charge", %{"amount" => Map.fetch!(order, :total)})
+  Sturdy.Program.call("charge", %{"amount" => Map.fetch!(order, "total")})
 end
 ```
 

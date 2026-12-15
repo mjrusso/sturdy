@@ -1,6 +1,7 @@
 defmodule Sturdy.Preview.Segment do
   @moduledoc """
-  The preview of one segment in a `Sturdy.Preview`.
+  The preview of one segment, in a `Sturdy.Preview` or from
+  `Sturdy.preview_segment/3`.
 
   `recorded` is a read-only copy of the segment's `Sturdy.Journal`. The preview's
   `outcome` is `{:returned, value}`, `{:continued, state}`, `{:raised, message}`,
@@ -54,6 +55,30 @@ defmodule Sturdy.Preview.Segment do
       usually a changed request, so its ending is unknown.
     * `{:crashed, reason}`: the runtime failed, for example by running
       out of memory, so its ending is unknown.
+
+  ## Steps
+
+  `steps` maps each branch the preview ran to the steps it took there, in
+  order:
+
+    * `{:call, key}` for each call the branch made, including waits,
+      sleeps, and clock reads. The key names a call in `reused`,
+      `new_calls`, or `pending`. A call refused because a sibling branch
+      uses its exclusive resource isn't a step.
+    * `{:parallel_map, parallel, count}` for each
+      `Sturdy.Program.parallel_map/2` call, where `count` is the number of
+      items. Item `i` runs in branch `branch ++ [[parallel, i]]`, which
+      appears in `steps` even if it made no calls. A `parallel_map` over
+      an empty list makes no request, so it isn't a step and doesn't take
+      a `parallel` number.
+
+  After an edit, recorded calls keep their original `position` and
+  `index` (see `Sturdy.Call`). The preview's `steps` follow the new code
+  up to the point where each branch stopped.
+
+  To reconstruct a segment's call order, pass its selected version to
+  `Sturdy.preview_segment/3` and read `steps`. Cache the report until the
+  journal changes.
   """
 
   alias Sturdy.Call
@@ -69,6 +94,10 @@ defmodule Sturdy.Preview.Segment do
           | :not_reached
           | {:crashed, term()}
 
+  @type step ::
+          {:call, key :: String.t()}
+          | {:parallel_map, parallel :: non_neg_integer(), count :: pos_integer()}
+
   @type t :: %__MODULE__{
           recorded: Sturdy.Journal.t(),
           outcome:
@@ -79,7 +108,8 @@ defmodule Sturdy.Preview.Segment do
           reused: [Call.t()],
           new_calls: [Call.t()],
           pending: [Call.t()],
-          not_reached: [Call.t()]
+          not_reached: [Call.t()],
+          steps: %{Sturdy.Key.branch() => [step()]}
         }
 
   @enforce_keys [:recorded, :outcome, :ending]
@@ -90,6 +120,7 @@ defmodule Sturdy.Preview.Segment do
     reused: [],
     new_calls: [],
     pending: [],
-    not_reached: []
+    not_reached: [],
+    steps: %{}
   ]
 end
