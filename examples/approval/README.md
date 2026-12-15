@@ -6,7 +6,6 @@ The [store](lib/store.ex) saves the journal in a local
 [Slap](https://hex.pm/packages/slap_streams) stream so the program can
 resume in a fresh BEAM.
 
-This example demonstrates restart recovery and edits backed by Slap.
 Use the [quickstart](../../README.md#quickstart) to try the edit API with
 the in-memory store.
 

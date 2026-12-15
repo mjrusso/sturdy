@@ -1,0 +1,10 @@
+@import "tailwindcss" source(none);
+@import "../../deps/live_monaco_editor/priv/static/live_monaco_editor.min.css";
+@import "phoenix-colocated/sturdy_playground/colocated.css";
+@source "../css";
+@source "../js";
+@source "../../lib/sturdy_playground_web";
+@source "../../_build/dev/phoenix-colocated/sturdy_playground/*/";
+
+/* Make LiveView wrapper divs transparent for layout */
+[data-phx-session], [data-phx-teleported-src] { display: contents }

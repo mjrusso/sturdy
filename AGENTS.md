@@ -12,6 +12,7 @@ for matching calls. Handlers may receive unfinished calls again.
   supplies storage (`Sturdy.Store`) and the calls Sturdy doesn't make itself
   (`Sturdy.Handler`). A runtime adapter (`Sturdy.Runtime`) runs the program.
 - Keep Kettlecorn optional and Slap confined to `examples/approval/`.
+  Phoenix and live_monaco_editor belong only to `examples/playground/`.
 - The key format in `Sturdy.Key` is a data format: every stored result is
   found by it. Change it only as a new version that still reads the old one,
   and keep the version 1 test values unchanged.
@@ -29,5 +30,7 @@ for matching calls. Handlers may receive unfinished calls again.
   them in a VM. It needs the runtime (`mix kettlecorn.install`). Run it after
   changing `Sturdy.Program`, `Sturdy.Runtime.Program`, `Sturdy.Check`, or
   `Sturdy.Runtime.Kettlecorn`.
+- After changing the public API, run `mix test` in `examples/playground/`.
+  It needs the Kettlecorn runtime too.
 - Write a direct commit title. Include a body when the title and diff need
   additional context.

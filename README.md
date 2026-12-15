@@ -2,38 +2,31 @@
 
 # Sturdy
 
-Sturdy is a durable execution library for Elixir. A program that uses
-Sturdy keeps its progress across crashes, restarts, and deploys, so it can
-wait hours or days for a person, an external job, or a timer.
+Sturdy is a durable execution library for Elixir. A program can wait
+days for approval, survive a deploy, and resume with the same input and
+recorded results. You can fix a failed run or change the code while it waits.
 
-Sturdy keeps a journal of the program's external call outcomes, the signals
-it receives, and the clock values it reads. Your application stores the
-journal. When a new worker takes over, it runs the program from the top.
-Sturdy reuses recorded outcomes for matching calls instead of repeating the
-work, and the rest of the program's code runs again. For example, if a
-deploy interrupts a program that is generating a report, the new worker
-reuses the data the program already fetched.
+Your application stores a journal of calls, outcomes, signals, and clock
+readings. On restart, Sturdy runs the program from the top and reuses
+recorded outcomes for matching calls. For example, if a deploy interrupts
+a report, the program can rebuild it from the data it already fetched.
 
-If a bug causes a program to fail, you can fix the code and resume the same
-run. You can also change the code while a run is waiting. In either case,
-you can [preview the change](#preview-and-apply-an-edit) before you apply
-it. The preview runs the new code against a copy of the run's journal and
-shows which outcomes it would reuse, which new calls it would reach, and
-whether it would return, continue as new, wait, or fail.
+When you [preview an edit](#preview-and-apply-an-edit), Sturdy runs the
+new code against a copy of the journal. If a call needs a new result,
+the preview reports the call without dispatching it.
 
-Write the program as an Elixir function that uses `Sturdy.Program`. Your
-application supplies handlers and decides when to start workers. Programs
-run in your BEAM, or in a
-[Kettlecorn sandbox](#run-a-program-in-a-kettlecorn-sandbox) for untrusted
-code. If a call's outcome hasn't been recorded, Sturdy may dispatch it
-again. Use an idempotency key for calls with side effects so a repeated
-submission doesn't create duplicate work. A handler can also save a job ID
-with `Sturdy.put_data/2` and, when the call is dispatched again, look up
-that job instead of submitting a new one.
+Write the program as an Elixir function using `Sturdy.Program`. Run it
+in your BEAM for trusted code. For untrusted code, use a
+[Kettlecorn sandbox](#run-a-program-in-a-kettlecorn-sandbox).
+Your application starts workers and handles external
+calls. Sturdy may dispatch a call again if its outcome is missing. Use
+an idempotency key for work with side effects.
 
 The [quickstart](#quickstart) fixes a failed purchase run in one script.
 The [approval example][approval-example] persists an edit in [Slap][slap] and
 resumes the edited run in a fresh BEAM.
+The [playground][playground] is a Phoenix LiveView app for running and
+editing programs in the browser. It shows a run's journal as a tree.
 
 ## Install
 
@@ -128,8 +121,8 @@ after
 end
 ```
 
-The script waits for the worker to exit. The quote and approval are still
-in the in-memory store, ready for another worker to use.
+After the worker exits, the in-memory store still holds the quote and
+approval.
 
 ### Preview the fix and resume the run
 
@@ -162,7 +155,7 @@ IO.inspect(current.new_calls, label: "new_calls")
 IO.puts(result)
 ```
 
-It prints:
+The script prints the original error and the result after the fix.
 
 ```text
 Pricing notebook
@@ -694,11 +687,13 @@ just precommit
 Set `STURDY_BASE` to a branch or commit to include committed changes.
 On pull requests, CI sets it to the base commit SHA.
 
-To run the Kettlecorn integration tests:
+The Kettlecorn integration tests and the playground suite both need the
+Kettlecorn runtime. Run them from the same shell.
 
 ```sh
 mix kettlecorn.install
 just test-kettlecorn
+(cd examples/playground && mix deps.get && mix test)
 ```
 
 Run `just docs` to generate the API reference and `just package` to build the
@@ -712,6 +707,7 @@ Sturdy is licensed under the [Apache License 2.0](LICENSE).
 Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 
 [approval-example]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md
+[playground]: https://github.com/mjrusso/sturdy/blob/main/examples/playground/README.md
 [approval-resume]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#stop-and-resume-the-run
 [approval-clock-check]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#check-an-edited-guest-program
 [slap]: https://hex.pm/packages/slap_streams

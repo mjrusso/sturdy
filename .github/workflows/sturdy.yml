@@ -39,6 +39,10 @@ jobs:
           nix develop -c elixir "$RUNNER_TEMP/quickstart.exs"
       - run: nix develop -c mix kettlecorn.install
       - run: nix develop -c just test-kettlecorn
+      - name: Check the playground
+        run: >-
+          nix develop -c bash -e -c
+          'cd examples/playground && mix deps.get && mix format --check-formatted && mix test'
       - run: >-
           nix develop -c bash -e -c
           'cd examples/approval && mix deps.get && mix test && mix run approval.exs check'
