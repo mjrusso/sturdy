@@ -1,8 +1,7 @@
 defmodule Sturdy.Runtime.Kettlecorn do
   @moduledoc """
   Runs a program in a Kettlecorn sandbox and forwards its durable calls
-  to the host worker. Use `Sturdy.Check` before running the program to
-  flag operations that can change replay behavior.
+  to the host worker.
 
   Build the program with `compile/2`. It compiles Sturdy's guest library,
   compiles the program against it, and checks the result with
@@ -10,9 +9,8 @@ defmodule Sturdy.Runtime.Kettlecorn do
   `guest_sources/0` as a library, compile the program against it with
   `calls: true`, and pass the call report to `Sturdy.Check.check/3`.
 
-  The input must fit in a Kettlecorn host frame (64 MiB including framing)
-  and cannot contain functions. Inputs rejected by the transport are
-  reported as startup failures.
+  The input must fit in a Kettlecorn host frame (64 MiB including framing).
+  Inputs rejected by the transport are reported as startup failures.
 
   ## Options
 
@@ -159,11 +157,10 @@ defmodule Sturdy.Runtime.Kettlecorn do
       this version's `guest_sources/0`, such as one from `compile_library/1`.
       The helper compiles against it instead of building the library. The
       bundle can contain other applications, including one that merges the
-      guest sources into its own sources. The check compares the digest
-      recorded by the generated module in `guest_sources/0`, not the
-      compiled guest modules, so build that module from the same map as the
-      rest of the guest sources. Symbolic links in the path are resolved
-      once, and the check and the build both use the bundle they named.
+      guest sources into its own sources. The check reads the source digest
+      from the generated module in `guest_sources/0`. Build that module
+      and the other guest modules from the same source map. If the path
+      contains symbolic links, the check and build use the same resolved path.
 
   ## Errors
 

@@ -16,19 +16,25 @@ defmodule Sturdy.Store do
   commit *fences* earlier epochs: the store then rejects their appends with
   `{:error, :fenced}`, so only one worker writes at a time.
 
+  ## Program selection generation
+
+  A store tracks a *program selection generation*: the number of `edit`
+  and `continued` records before the first `returned` record, as
+  `selection_generation/1` counts them. An edit commit and an append that
+  includes a `continued` record advance it, and `claim/3` compares against
+  it. Each of these records can change the run's code or input, so a
+  worker that read the journal before one of them can't claim the run.
+  Signals, results, and other journal writes leave it unchanged.
+
   ## Edits
 
   A store supports edits (`Sturdy.commit_edit/1`) when it implements the
-  optional `commit_edit/4` callback. Such a store also tracks a *program
-  selection generation*: the number of committed `edit` records before the
-  first `returned` record. `commit_edit/4` advances it, and `claim/3`
-  compares against it, so a worker cannot claim a run after an edit has
-  selected different code. Signals, results, and other journal writes leave
-  it unchanged. A store without `commit_edit/4` always has generation 0.
+  optional `commit_edit/4` callback.
   """
 
   alias Sturdy.Callback
   alias Sturdy.Journal
+  alias Sturdy.Journal.Record
 
   @type t :: {module(), term()}
   @type journal_record :: %{required(String.t()) => term()}
@@ -69,12 +75,11 @@ defmodule Sturdy.Store do
   @doc """
   Takes over the run, fences earlier epochs, and returns a non-nil epoch.
   Compare `generation` with the run's
-  [program selection generation](#module-edits) and advance the epoch in
-  one operation serialized with edits and other claims. On a mismatch,
-  return `{:error, :stale_selection}` and leave the current epoch intact.
-  For a restored journal, initialize the generation from its records before
-  accepting claims. A store without `c:commit_edit/4` can ignore
-  `generation`, which is then always 0.
+  [program selection generation](#module-program-selection-generation) and
+  advance the epoch in one operation serialized with appends, edits, and
+  other claims. On a mismatch, return `{:error, :stale_selection}` and
+  leave the current epoch intact. For a restored journal, initialize the
+  generation from its records before accepting claims.
 
   Return `{:error, :claimed_elsewhere}` or `{:error, :fenced}` if another
   worker won the claim. Other errors are reported as claim failures.
@@ -88,7 +93,7 @@ defmodule Sturdy.Store do
   Optional. Appends the `edit` record if the journal head equals `cursor`,
   a cursor returned by `c:load/3`. Compare the cursor, append the record,
   fence all earlier epochs, and advance the
-  [program selection generation](#module-edits) in one operation
+  [program selection generation](#module-program-selection-generation) in one operation
   serialized with every write and claim. On a mismatch, return
   `{:error, :stale_preview}` and leave the journal and claim intact.
   Storage errors can leave the commit status unknown, as with `c:append/4`.
@@ -96,16 +101,27 @@ defmodule Sturdy.Store do
   @callback commit_edit(config :: term(), run_id :: term(), cursor :: term(), journal_record()) ::
               :ok | {:error, term()}
 
+  @doc """
+  The [program selection generation](#module-program-selection-generation)
+  of a journal, from its records in store order. A store can call this on
+  the stored records in `c:claim/3`, or keep its own count by the same
+  rule.
+  """
+  @spec selection_generation([journal_record()]) :: non_neg_integer()
+  def selection_generation(records) do
+    records
+    |> Enum.take_while(&(&1["type"] != "returned"))
+    |> Enum.count(&Record.selects?/1)
+  end
+
   @doc false
   @spec commit_edit(t(), term(), term(), String.t()) :: :ok | {:error, term()}
   def commit_edit({module, config} = store, run, cursor, program_version) do
-    unless Journal.valid_program_version?(program_version) do
-      raise ArgumentError, "the preview's program_version must be a nonempty string"
-    end
+    Record.check_program_version!(program_version)
 
     with :ok <- supports_edits(module),
          :ok <- editable_snapshot(store, run, cursor, program_version) do
-      record = Journal.edit_record(program_version)
+      record = Record.edit(program_version)
 
       Callback.checked(
         fn -> module.commit_edit(config, run, cursor, record) end,
@@ -134,7 +150,7 @@ defmodule Sturdy.Store do
 
   defp editable(records, program_version) do
     case Journal.try_fold(Journal.new(), records) do
-      {:ok, %{returned: {:returned, _value}}} -> {:error, :already_returned}
+      {:ok, %{ended: {:returned, _value}}} -> {:error, :already_returned}
       {:ok, %{program_version: ^program_version}} -> {:error, :same_program_version}
       {:ok, _journal} -> :ok
       {:error, message} -> {:error, {:journal, message}}

@@ -2,6 +2,7 @@ defmodule Sturdy.Replay do
   @moduledoc false
 
   alias Sturdy.{Branches, Call, Journal, Key}
+  alias Sturdy.Journal.Record
 
   @enforce_keys [:branch, :entry, :origin, :report, :transition]
   defstruct [:branch, :entry, :origin, :report, :transition]
@@ -24,6 +25,7 @@ defmodule Sturdy.Replay do
     do: Branches.valid_id?(branch) and valid_children?(children)
 
   defp valid_request?({:done, branch}), do: Branches.valid_id?(branch)
+  defp valid_request?({:continue, branch, _state}), do: Branches.valid_id?(branch)
   defp valid_request?(_request), do: false
 
   defp valid_children?([]), do: true
@@ -39,6 +41,7 @@ defmodule Sturdy.Replay do
          stored = Journal.recorded(journal, key),
          :ok <- validate_resource(stored, name, resource) do
       fields = %{
+        "segment" => journal.segment,
         "key" => key,
         "name" => name,
         "args" => args,
@@ -55,13 +58,23 @@ defmodule Sturdy.Replay do
 
   defp plan_request(_journal, branches, {:fork, branch, count}) do
     with {:ok, children, branches} <- Branches.fork(branches, branch, count),
-         do: {:reply, children, branches}
+         do: {:fork, children, branches}
   end
 
   defp plan_request(_journal, branches, {:join, branch, children}) do
     with {:ok, branches} <- Branches.join(branches, branch, children),
          do: {:reply, :ok, branches}
   end
+
+  defp plan_request(_journal, _branches, {:continue, [], state}) do
+    case normalize_args(state) do
+      {:ok, state} -> {:continued, state}
+      {:error, message} -> {:error, "invalid continue_as_new state: " <> message}
+    end
+  end
+
+  defp plan_request(_journal, _branches, {:continue, _branch, _state}),
+    do: {:error, "continue_as_new can be called only from the program's main process"}
 
   defp plan_request(_journal, branches, {:done, branch}) do
     with {:ok, branches} <- Branches.done(branches, branch),
@@ -105,10 +118,10 @@ defmodule Sturdy.Replay do
         {{:new_call, fields, Call.kind(fields["name"]) == :call}, :new_calls}
 
       Journal.suspended?(journal, key) ->
-        {{:records, [Journal.wait_resumed_record(key)]}, :pending}
+        {{:records, [Record.wait_resumed(journal.segment, key)]}, :pending}
 
       Call.kind(stored["name"]) == :now ->
-        {{:records, [clock_result(stored)]}, :reused}
+        {{:records, [clock_result(journal.segment, stored)]}, :reused}
 
       Call.kind(stored["name"]) == :call ->
         {{:catch_up, key}, :pending}
@@ -129,13 +142,15 @@ defmodule Sturdy.Replay do
     do: {:reply, outcome, Branches.received(branches, branch, deps)}
 
   def new_records(%{"name" => name} = record) do
-    if Call.kind(name) == :now, do: [record, clock_result(record)], else: [record]
+    if Call.kind(name) == :now,
+      do: [record, clock_result(record["segment"], record)],
+      else: [record]
   end
 
   def activation(%Call{key: key, kind: kind, resumed?: resumed?} = call, now) do
     case {kind, resumed?, Call.deadline(call)} do
       {:call, true, at} when is_integer(at) and at <= now ->
-        {:expire, deadline_record(key, :timeout)}
+        {:expire, deadline_record(call.segment, key, :timeout)}
 
       {_kind, _resumed?, nil} ->
         {:activate, nil}
@@ -148,10 +163,13 @@ defmodule Sturdy.Replay do
     end
   end
 
-  def deadline_record(key, :sleep), do: Journal.result_record(key, {:ok, nil}, [])
-  def deadline_record(key, :timeout), do: Journal.timeout_record(key)
+  def deadline_record(segment, key, :sleep),
+    do: Record.result(segment, key, {:ok, nil}, [])
 
-  defp clock_result(%{"key" => key, "at" => at}), do: Journal.result_record(key, {:ok, at}, [])
+  def deadline_record(segment, key, :timeout), do: Record.timeout(segment, key)
+
+  defp clock_result(segment, %{"key" => key, "at" => at}),
+    do: Record.result(segment, key, {:ok, at}, [])
 
   defp timeout(value) when value in [nil, :infinity], do: {:ok, nil}
   defp timeout(value) when is_integer(value) and value >= 0, do: {:ok, value}

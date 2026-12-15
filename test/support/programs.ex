@@ -1,38 +1,42 @@
 defmodule Sturdy.Programs do
-  @moduledoc "Programs for the tests. Each reports its main process to `input.test`."
+  @moduledoc """
+  Programs for the tests. Each reports its main process to the test process
+  named by `input["test"]` (see `Sturdy.TestProcess`).
+  """
 
   import Sturdy.Program
 
-  def writers_and_judge(%{test: test}) do
-    send(test, {:program, self()})
+  def writers_and_judge(input) do
+    report(input)
     drafts = parallel_map(["a", "b", "c"], &ok!(call("prompt", %{"agent" => "writer-" <> &1})))
     ok!(call("prompt", %{"agent" => "judge", "drafts" => drafts}))
   end
 
-  def wait(%{test: test, timeout: timeout}) do
-    send(test, {:program, self()})
+  def wait(input) do
+    report(input)
+    timeout = timeout(input)
     first = next_signal("approval", timeout: timeout)
     second = next_signal("approval", timeout: timeout)
     [first, second]
   end
 
-  def same_calls_twice(%{test: test}) do
-    send(test, {:program, self()})
+  def same_calls_twice(input) do
+    report(input)
     first = parallel_map([1, 2], fn _item -> ok!(call("prompt", %{"agent" => "same"})) end)
     second = parallel_map([1, 2], fn _item -> ok!(call("prompt", %{"agent" => "same"})) end)
     first ++ second
   end
 
-  def chain(%{test: test}) do
-    send(test, {:program, self()})
+  def chain(input) do
+    report(input)
     a = ok!(call("prompt", %{"agent" => "a"}))
     b = ok!(call("prompt", %{"agent" => "b"}))
     [a, b]
   end
 
   # `chain` as an edit might leave it: the first prompt reworded.
-  def chain_reworded(%{test: test}) do
-    send(test, {:program, self()})
+  def chain_reworded(input) do
+    report(input)
     a = ok!(call("prompt", %{"agent" => "a", "careful" => true}))
     b = ok!(call("prompt", %{"agent" => "b"}))
     [a, b]
@@ -43,27 +47,27 @@ defmodule Sturdy.Programs do
     [a, b, ok!(call("prompt", %{"agent" => "c"}))]
   end
 
-  def sleeper(%{test: test, ms: ms}) do
-    send(test, {:program, self()})
+  def sleeper(%{"ms" => ms} = input) do
+    test = report(input)
     started = now()
     sleep(ms)
     send(test, {:slept, started})
     :done
   end
 
-  def raises(%{test: test}) do
-    send(test, {:program, self()})
+  def raises(input) do
+    report(input)
     raise "program bug"
   end
 
-  def call_from_spawned(%{test: test}) do
-    send(test, {:program, self()})
+  def call_from_spawned(input) do
+    report(input)
     task = Task.async(fn -> call("prompt", %{}) end)
     Task.await(task)
   end
 
-  def shared_agent(%{test: test}) do
-    send(test, {:program, self()})
+  def shared_agent(input) do
+    report(input)
 
     parallel_map([0, 1], fn
       0 ->
@@ -75,20 +79,32 @@ defmodule Sturdy.Programs do
     end)
   end
 
-  def ask_twice(%{test: test, timeout: timeout}) do
-    send(test, {:program, self()})
+  def ask_twice(input) do
+    report(input)
+    timeout = timeout(input)
     first = call("ask", %{"n" => 1}, timeout: timeout)
     {:ok, second} = call("ask", %{"n" => 2}, timeout: 5_000)
     [first, second]
   end
 
-  def return_on_message(%{test: test}) do
-    send(test, {:program, self()})
+  def return_on_message(input) do
+    report(input)
 
     receive do
       {:return, value} -> value
     end
   end
+
+  @doc "Sends `{:program, self()}` to the test process and returns its PID."
+  def report(%{"test" => name}) do
+    test = Sturdy.TestProcess.whereis(name)
+    send(test, {:program, self()})
+    test
+  end
+
+  @doc "The input's `\"timeout\"`, where `\"infinity\"` stands for `:infinity`."
+  def timeout(%{"timeout" => "infinity"}), do: :infinity
+  def timeout(%{"timeout" => timeout}), do: timeout
 
   defp ok!({:ok, value}), do: value
 end

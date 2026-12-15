@@ -144,7 +144,7 @@ defmodule Sturdy.WorkerOwnershipTest do
 
     test "an edit and rollback fence a worker even when it reads both together", ctx do
       id = ctx.id
-      input = %{test: self(), timeout: :infinity}
+      input = %{test: Sturdy.TestProcess.name(), timeout: "infinity"}
       worker = start(ctx, :wait, input)
       assert_receive {:sturdy, ^worker, ^id, {:waiting, _calls}}
       monitor = Process.monitor(worker)
@@ -288,7 +288,7 @@ defmodule Sturdy.WorkerOwnershipTest do
           owner: self(),
           entry: {Programs, program},
           program_version: "v1",
-          input: Map.put(input, :test, self())
+          input: Map.put(input, :test, Sturdy.TestProcess.name())
         ],
         extra
       )

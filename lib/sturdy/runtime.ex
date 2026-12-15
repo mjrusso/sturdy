@@ -6,9 +6,10 @@ defmodule Sturdy.Runtime do
   The adapter reports to the worker's pid:
 
     * `{:sturdy_call, handle, ref, request}` for each
-      `t:Sturdy.Runtime.Program.request/0`. The worker answers with `reply/3`. The
-      handle lets the worker ignore requests from an attempt it has
-      abandoned.
+      `t:Sturdy.Runtime.Program.request/0`. The handle identifies the
+      attempt. The worker answers with `reply/3` except when it accepts
+      a `{:continue, [], state}` request. It then calls `stop/1` while
+      the program is still waiting for a reply.
     * `{:sturdy_exit, handle, reason}` once per attempt after a successful
       `start/4`. `reason` is `{:returned, value}` with a normalized JSON
       value, `{:raised, message}` for a program error, `{:crashed, reason}`
@@ -35,7 +36,7 @@ defmodule Sturdy.Runtime do
   Starts an attempt owned by `worker`. The adapter must end the attempt and
   release its runtime resources if `worker` exits, including a normal exit.
   """
-  @callback start(worker :: pid(), entry(), input :: term(), opts :: keyword()) ::
+  @callback start(worker :: pid(), entry(), input :: json_value(), opts :: keyword()) ::
               {:ok, handle()} | {:error, term()}
 
   @doc "Delivers the worker's reply to the request identified by `ref`."

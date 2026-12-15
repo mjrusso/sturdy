@@ -35,12 +35,7 @@ defmodule Sturdy.Store.Memory do
       current = runs(state, run)
 
       if length(current.records) == cursor do
-        edited = %{
-          current
-          | records: current.records ++ [record],
-            epoch: current.epoch + 1,
-            selection_generation: current.selection_generation + 1
-        }
+        edited = %{current | records: current.records ++ [record], epoch: current.epoch + 1}
 
         {:ok, Map.put(state, run, edited)}
       else
@@ -54,7 +49,7 @@ defmodule Sturdy.Store.Memory do
     Agent.get_and_update(agent, fn state ->
       current = runs(state, run)
 
-      if current.selection_generation == generation,
+      if Sturdy.Store.selection_generation(current.records) == generation,
         do: take_claim(state, run, current),
         else: {{:error, :stale_selection}, state}
     end)
@@ -66,5 +61,5 @@ defmodule Sturdy.Store.Memory do
   end
 
   defp runs(state, run),
-    do: Map.get(state, run, %{records: [], epoch: 0, selection_generation: 0})
+    do: Map.get(state, run, %{records: [], epoch: 0})
 end

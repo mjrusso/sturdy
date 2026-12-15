@@ -13,7 +13,8 @@ defmodule Sturdy.Preview do
   A `now/0` call that an earlier attempt recorded without a result reuses
   the call record's `at` time and lets the branch continue.
 
-  `outcome` is `{:returned, value}`, `{:raised, message}`,
+  `outcome` is `{:returned, value}`, `{:continued, state}` (the program
+  called `Sturdy.Program.continue_as_new/1`), `{:raised, message}`,
   `{:crashed, reason}`, or `{:waiting, calls}`. The waiting outcome lists
   the calls that blocked the preview, in branch and position order.
 
@@ -76,7 +77,10 @@ defmodule Sturdy.Preview do
           program_version: String.t(),
           store: Store.t(),
           cursor: term(),
-          outcome: Runtime.program_outcome() | {:waiting, [Call.t()]},
+          outcome:
+            Runtime.program_outcome()
+            | {:continued, Runtime.json_value()}
+            | {:waiting, [Call.t()]},
           reused: [Call.t()],
           new_calls: [Call.t()],
           pending: [Call.t()],
@@ -123,9 +127,7 @@ defmodule Sturdy.Preview do
 
     store = Keyword.fetch!(options, :store)
     run_id = Keyword.fetch!(options, :run_id)
-    runtime = Keyword.fetch!(options, :runtime)
-    entry = Keyword.fetch!(options, :entry)
-    input = Keyword.get(options, :input)
+    input = Sturdy.Worker.supplied_input(options)
 
     with {:ok, journal, cursor} <- Journal.load(store, run_id) do
       preview = %__MODULE__{
@@ -135,13 +137,15 @@ defmodule Sturdy.Preview do
         cursor: cursor
       }
 
-      execute(journal, runtime, entry, input, timeout, preview)
+      execute(journal, options, Journal.program_input(journal, input), timeout, preview)
     end
   end
 
-  defp execute(journal, runtime, entry, input, timeout, preview) do
+  defp execute(journal, options, input, timeout, preview) do
     caller = self()
     deadline = deadline(timeout)
+    runtime = Keyword.fetch!(options, :runtime)
+    entry = Keyword.fetch!(options, :entry)
 
     {pid, monitor} =
       spawn_monitor(fn ->
@@ -221,6 +225,9 @@ defmodule Sturdy.Preview do
           {:invalid_request, message} ->
             {:ok, result(state, {:raised, message})}
 
+          {:continued, _input} = outcome ->
+            {:ok, result(state, outcome)}
+
           {:error, _reason} = error ->
             error
         end
@@ -242,6 +249,12 @@ defmodule Sturdy.Preview do
     case Replay.plan(state.journal, state.branches, request) do
       {:error, message} ->
         {:invalid_request, message}
+
+      {:continued, _input} = continued ->
+        continued
+
+      {:fork, children, branches} ->
+        reply(%{state | branches: branches}, ref, children)
 
       {:reply, value, branches} ->
         reply(%{state | branches: branches}, ref, value)
@@ -271,7 +284,7 @@ defmodule Sturdy.Preview do
           is_nil(Journal.outcome(state.journal, key)),
           do: entry
 
-    {:waiting, Journal.to_calls(records, state.journal.run_id, nil)}
+    {:waiting, Journal.to_calls(state.journal, records, nil)}
   end
 
   defp result(state, outcome) do
@@ -281,17 +294,17 @@ defmodule Sturdy.Preview do
     %{
       state.preview
       | outcome: outcome,
-        reused: calls_with_outcomes(groups[:reused], state.journal),
-        new_calls: calls_with_outcomes(groups[:new_calls], state.journal),
-        pending: calls_with_outcomes(groups[:pending], state.journal),
-        not_reached: calls_with_outcomes(not_reached, state.journal)
+        reused: calls_with_outcomes(groups[:reused], state),
+        new_calls: calls_with_outcomes(groups[:new_calls], state),
+        pending: calls_with_outcomes(groups[:pending], state),
+        not_reached: calls_with_outcomes(not_reached, state)
     }
   end
 
-  defp calls_with_outcomes(records, journal) do
-    (records || [])
-    |> Journal.to_calls(journal.run_id, nil)
-    |> Enum.map(&Journal.with_outcome(&1, journal))
+  defp calls_with_outcomes(records, state) do
+    state.journal
+    |> Journal.to_calls(records || [], nil)
+    |> Enum.map(&Journal.with_outcome(&1, state.journal))
   end
 
   defp reply(state, ref, value) do

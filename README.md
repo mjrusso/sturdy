@@ -204,6 +204,11 @@ A **worker** starts the program and records what happens. Each pass
 through the program is an **attempt**. Running the program again against
 its journal is **replay**. One run can span several attempts and workers.
 
+A long-running program can end a **segment** with
+`Sturdy.Program.continue_as_new/1`. The next segment starts the program
+again with a new input and replays nothing from earlier segments. See
+[Run a long-running loop](#run-a-long-running-loop).
+
 A worker **claims** the run when it starts. A later claim or edit
 **fences** the earlier worker, and the store rejects its writes from then
 on. The earlier worker reports `:fenced` and stops when it sees the edit or
@@ -225,6 +230,7 @@ that must keep its outcome across attempts.
 | `now/0` | Returns the time first recorded for this call, in milliseconds since the Unix epoch. |
 | `sleep/1` | Waits for the given number of milliseconds, measured from when the program first reached the call. |
 | `parallel_map/2` | Runs one branch per item concurrently and returns results in input order. |
+| `continue_as_new/1` | Ends the run's segment and starts the next one with the given state as input. Doesn't return. |
 
 `call/3` and `next_signal/2` take a `timeout:` in milliseconds. The
 first outcome recorded in the journal wins. A signal can resolve a wait
@@ -248,13 +254,52 @@ of waiting.
 See [Keep call identities stable](#keep-call-identities-stable) before
 inserting or reordering items in an edit.
 
+### Run a long-running loop
+
+A program that works in rounds, such as a review cycle or a polling loop,
+grows its journal with every round, and every attempt replays every
+earlier round. End each round with
+[`continue_as_new/1`][program-api] instead of looping:
+
+```elixir
+defmodule Review do
+  import Sturdy.Program
+
+  def run(%{"round" => round, "draft" => draft}) do
+    {:ok, review} = call("review", %{"draft" => draft, "round" => round})
+
+    case review do
+      %{"approved" => true} ->
+        draft
+
+      %{"revised" => revised} ->
+        continue_as_new(%{"round" => round + 1, "draft" => revised})
+    end
+  end
+end
+```
+
+`continue_as_new/1` ends the current segment and starts the next one,
+which calls `Review.run/1` with the new state. The worker keeps its claim
+and sends `{:continued, segment, state}` to its owner. The next segment
+replays nothing from earlier segments.
+
+Call it from the program's main process, not from a `parallel_map/2`
+branch. Signals that arrived and weren't taken carry over to the next
+segment, in the order they arrived. Calls, outcomes, deadlines, and
+`exclusive:` reservations don't. The next segment can make the same
+requests as the last one: a call key is unique only within its segment.
+Read an earlier segment with `Sturdy.journal(store, run_id, segment: n)`.
+
 ## Integrate Sturdy
 
 ### Configure the worker
 
 Pass `run_id:`, `entry: {module, function}`, `program_version:`, and
 `store: {module, config}` to [`Sturdy.Worker.start_link/1`][worker-api].
-Use `input:` for the argument to the program function.
+Use `input:` for the argument to the program function. The input is a
+[journal payload][program-api] and the program receives it in normalized
+form: `%{item: "notebook"}` arrives as `%{"item" => "notebook"}`.
 
 Implement [`Sturdy.Store`][store-api] to keep the journal across host
 restarts. Sturdy includes an in-memory store for tests, and the
@@ -272,7 +317,9 @@ work, start the work in another process, return `:pending`, and record the
 outcome later with `Sturdy.complete/3`.
 
 Unfinished calls can be dispatched again. For services that deduplicate
-requests, build an idempotency key from `call.run_id` and `call.key`.
+requests, build an idempotency key from `call.run_id`, `call.segment`, and
+`call.key`. A call key is unique only within a segment, and a program that
+continues as new can make the same request in each segment.
 Use `Sturdy.put_data/2` to save a job ID learned during dispatch so the
 handler can recover that job from `call.data` on redispatch. See the example
 in [`Sturdy.Handler`][handler-api] for both techniques and the optional
@@ -288,10 +335,11 @@ journal while a run's worker is running or stopped.
   supply a stable `id:` and reuse the same ID, topic, and value.
 - `complete/3` records the outcome of an external call. Pass the call
   from the handler, a worker event, or the journal.
-- `journal/2` reads the selected program version, the return value if
-  present, and the recorded calls. Use `Sturdy.Journal.calls/1` for all
-  calls, `pending/1` for calls without outcomes, or `call/2` to look up
-  one key.
+- `journal/3` reads the current segment: the selected program version,
+  how the segment ended (`ended`), and the recorded calls. Use
+  `Sturdy.Journal.calls/1` for all calls, `pending/1` for calls without
+  outcomes, or `call/2` to look up one key. Pass `segment: n` to read an
+  earlier segment.
 
 ### Handle worker events
 
@@ -302,6 +350,7 @@ starting a supervised worker.
 | Event | Meaning |
 | --- | --- |
 | `{:waiting, calls}` | Every unfinished branch is waiting for an outcome. The event lists the calls that blocked progress at that moment. |
+| `{:continued, segment, state}` | The program called `continue_as_new/1`, and the run started `segment` with `state`. The worker keeps running. |
 | `{:returned, value}` | The run has a recorded return value. |
 | `{:failed, reason}` | The worker encountered a failure. |
 | `:fenced` | A later claim or edit took over the run. |
@@ -320,8 +369,12 @@ Add this to your application's `test_helper.exs`:
 Code.require_file("test/support/store_contract.ex", Mix.Project.deps_paths().sturdy)
 ```
 
-Call `Sturdy.StoreContract.check(store, run_id)` with an empty journal. The
-check exercises edits when the store implements `commit_edit/4`.
+Every store must check the program selection generation in `claim/3`,
+including stores without edit support. See `Sturdy.Store.selection_generation/1`.
+
+Call `Sturdy.StoreContract.check(store, run_id)` with an empty journal to
+test claims and appends. The check also exercises edits when the store
+implements `commit_edit/4`.
 
 ## Resume a run
 

@@ -1,22 +1,24 @@
 defmodule Sturdy.Call do
   @moduledoc """
-  A call the program made through `Sturdy.Program`. A handler receives one
-  for each call it performs. A host gets them from the worker's
-  `{:waiting, calls}` event, from a journal with `Sturdy.Journal.calls/1`,
-  `Sturdy.Journal.pending/1`, and `Sturdy.Journal.call/2`, and from a
-  preview report.
+  A request made through `Sturdy.Program`. Handlers receive external calls
+  in `prepare/2` and `dispatch/2`. Hosts can inspect calls in the worker's
+  `{:waiting, calls}` event, in a `Sturdy.Journal`, or in a preview report.
 
     * `run_id`: the ID of the run that made the call.
-    * `key`: the call key, unique within the run. Combine it with `run_id`
-      to build an idempotency key for a service shared across runs.
+    * `segment`: the segment number when the program made the call.
+    * `key`: unique within a segment. The same key can occur in later
+      segments. Include `run_id`, `segment`, and `key` in the idempotency
+      key for external work.
     * `kind`: the `Sturdy.Program` function that made the call: `:call`,
       `:next_signal`, `:sleep`, or `:now`. Only a `:call` goes to the
       handler.
     * `name` and `args`: as passed to `Sturdy.Program.call/3`, in their
       recorded JSON form. A wait's `args` are `%{"topic" => topic}` and a
       sleep's are `%{"ms" => ms}`.
-    * `branch`: the `Sturdy.Program.parallel_map/2` branch that made the call,
-      and `position`, the call's index in that branch.
+    * `branch`: the path to the branch that made the call, or `[]` for the
+      main process.
+    * `position`: the call's zero-based position in its branch when first
+      recorded. After an edit, two calls can share a position.
     * `deps`: the [dependency IDs](Sturdy.Handler.html#module-dependency-ids)
       of every result the branch had received when it made the call.
     * `at`: when the call was first recorded, in milliseconds since the
@@ -41,27 +43,29 @@ defmodule Sturdy.Call do
 
   @type t :: %__MODULE__{
           run_id: term(),
+          segment: pos_integer(),
           key: String.t(),
           kind: kind(),
           name: String.t(),
-          args: term(),
+          args: Sturdy.Runtime.json_value(),
           branch: Sturdy.Key.branch(),
           position: non_neg_integer() | nil,
           deps: [String.t()],
           at: integer() | nil,
           timeout: non_neg_integer() | nil,
           exclusive: String.t() | nil,
-          data: map(),
+          data: %{String.t() => Sturdy.Runtime.json_value()},
           store: Sturdy.Store.t() | nil,
           resumed?: boolean(),
           outcome: Sturdy.Journal.outcome() | nil,
           outcome_deps: [String.t()]
         }
 
-  @enforce_keys [:run_id, :key, :kind, :name, :args, :branch]
+  @enforce_keys [:run_id, :segment, :key, :kind, :name, :args, :branch]
   @derive {Inspect, except: [:store]}
   defstruct [
     :run_id,
+    :segment,
     :key,
     :kind,
     :name,
@@ -95,6 +99,7 @@ defmodule Sturdy.Call do
     %__MODULE__{
       run_id: run_id,
       store: store,
+      segment: record["segment"],
       key: record["key"],
       kind: kind(record["name"]),
       name: record["name"],

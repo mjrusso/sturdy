@@ -50,12 +50,9 @@ defmodule ApprovalExample.Store do
   end
 
   defp check_generation(records, generation) do
-    selected =
-      records
-      |> Enum.take_while(&(&1["type"] != "returned"))
-      |> Enum.count(&(&1["type"] == "edit"))
-
-    if selected == generation, do: :ok, else: {:error, :stale_selection}
+    if Sturdy.Store.selection_generation(records) == generation,
+      do: :ok,
+      else: {:error, :stale_selection}
   end
 
   @impl true

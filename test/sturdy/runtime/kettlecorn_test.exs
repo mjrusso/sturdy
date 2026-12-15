@@ -29,6 +29,16 @@ defmodule Sturdy.Runtime.KettlecornTest do
 
     def bits(parts), do: :erlang.list_to_bitstring(parts)
     def echo(input), do: input
+    def tuple(_input), do: {:ok, "done"}
+
+    def rounds(%{"round" => round, "last" => last} = input) do
+      {:ok, reply} = call("prompt", %{"agent" => "reviewer"})
+      replies = Map.get(input, "replies", []) ++ [reply]
+
+      if round < last,
+        do: continue_as_new(Map.merge(input, %{"round" => round + 1, "replies" => replies})),
+        else: replies
+    end
   end
 
   defmodule VolatileProgram do
@@ -90,6 +100,23 @@ defmodule Sturdy.Runtime.KettlecornTest do
     assert_receive {:sturdy, _, "run", {:returned, ["REPLY A", "REPLY B"]}}, 30_000
   end
 
+  test "a program in a VM continues as new, and each segment's VM stops when it ends", ctx do
+    {:ok, worker} = start(ctx, :rounds, %{"round" => 1, "last" => 3})
+
+    for {round, next} <- [{1, 2}, {2, 3}, {3, nil}] do
+      assert_receive {:dispatched, %{segment: ^round} = call}, 30_000
+      vm = Process.monitor(:sys.get_state(worker).attempt.handle)
+      Sturdy.complete(call, {:ok, "reply #{round}"})
+
+      if next do
+        assert_receive {:sturdy, _, "run", {:continued, ^next, %{"round" => ^next}}}, 30_000
+        assert_receive {:DOWN, ^vm, :process, _pid, _reason}, 30_000
+      end
+    end
+
+    assert_receive {:sturdy, _, "run", {:returned, ["reply 1", "reply 2", "reply 3"]}}, 30_000
+  end
+
   @tag :tmp_dir
   test "a missing bundle is reported as a startup failure by runs and previews", ctx do
     missing = Path.join(ctx.tmp_dir, "missing")
@@ -146,29 +173,6 @@ defmodule Sturdy.Runtime.KettlecornTest do
     Sturdy.complete(call, {:ok, "recovered"})
     assert_receive {:sturdy, _, "run", {:returned, "recovered"}}, 30_000
     refute_received {:dispatched, _other}
-  end
-
-  test "a rejected binding is reported as a startup failure by runs and previews", ctx do
-    runtime = {Sturdy.Runtime.Kettlecorn, app: ctx.app}
-    input = %{"nested" => [fn -> :ok end]}
-
-    assert {:error, {:start, reason}} =
-             Sturdy.preview_edit(
-               [
-                 program_version: "v2",
-                 store: ctx.store,
-                 run_id: "preview",
-                 runtime: runtime,
-                 entry: {Program, :echo},
-                 input: input
-               ],
-               timeout: 5_000
-             )
-
-    assert reason =~ "cannot contain functions"
-
-    {:ok, _run} = start(ctx, :echo, input)
-    assert_receive {:sturdy, _, "run", {:failed, {:start, ^reason}}}, 5_000
   end
 
   test "VM options cannot replace the bundle, lifetime owner or host handlers", ctx do
@@ -421,22 +425,28 @@ defmodule Sturdy.Runtime.KettlecornTest do
 
   test "both runtimes normalize valid returns and reject tuples as program errors", ctx do
     runtimes = [
-      {{Sturdy.Runtime.Process, []}, {__MODULE__, :echo}},
-      {{Sturdy.Runtime.Kettlecorn, app: ctx.app}, {Program, :echo}}
+      {{Sturdy.Runtime.Process, []}, __MODULE__},
+      {{Sturdy.Runtime.Kettlecorn, app: ctx.app}, Program}
     ]
 
-    for {runtime, entry} <- runtimes do
-      opts = [store: ctx.store, runtime: runtime, entry: entry, program_version: "v1"]
+    for {runtime, module} <- runtimes do
+      opts = [store: ctx.store, runtime: runtime, program_version: "v1"]
       id = make_ref()
-      {:ok, _worker} = Sturdy.Worker.start_link([run_id: id, input: %{status: :ok}] ++ opts)
+
+      {:ok, _worker} =
+        Sturdy.Worker.start_link(
+          [run_id: id, entry: {module, :echo}, input: %{status: :ok}] ++ opts
+        )
+
       assert_receive {:sturdy, _, ^id, {:returned, %{"status" => "ok"}}}, 30_000
 
       id = make_ref()
-      {:ok, _worker} = Sturdy.Worker.start_link([run_id: id, input: {:ok, "done"}] ++ opts)
+      {:ok, _worker} = Sturdy.Worker.start_link([run_id: id, entry: {module, :tuple}] ++ opts)
       assert_receive {:sturdy, _, ^id, {:failed, {:raised, message}}}, 30_000
       assert message =~ "invalid program return value"
     end
   end
 
   def echo(value), do: value
+  def tuple(_input), do: {:ok, "done"}
 end

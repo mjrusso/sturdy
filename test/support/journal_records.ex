@@ -5,6 +5,7 @@ defmodule Sturdy.JournalRecords do
     Map.merge(
       %{
         "type" => "call",
+        "segment" => 1,
         "key" => key,
         "name" => name,
         "args" => args,

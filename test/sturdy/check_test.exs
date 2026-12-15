@@ -45,6 +45,7 @@ defmodule Sturdy.CheckTest do
       call("Elixir.ArgumentError", "exception", 1),
       call("Elixir.Program.Helper", "go", 0),
       call("Elixir.Sturdy.Program", "parallel_map", 2),
+      call("Elixir.Sturdy.Program", "continue_as_new", 1),
       call("Elixir.Host.Program", "prompt", 2),
       call("Elixir.Host.Program.TurnFailed", "message", 1)
     ]

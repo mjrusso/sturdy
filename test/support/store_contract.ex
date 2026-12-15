@@ -38,17 +38,24 @@ defmodule Sturdy.StoreContract do
     assert {:ok, all, _cursor} = Store.load(store, run, nil)
     assert payloads(all) == Enum.map(1..5, &record/1)
 
+    # A segment boundary advances the program selection generation.
+    continued = %{"type" => "continued", "segment" => 2, "state" => nil}
+    assert {:ok, _epoch} = adapter.append(config, run, [continued], last_epoch)
+    assert {:error, :stale_selection} = adapter.claim(config, run, 0)
+    assert {:ok, last_epoch} = adapter.claim(config, run, 1)
+
     if function_exported?(adapter, :commit_edit, 4) do
       check_edits(store, run, last_epoch, start)
     end
   end
 
   defp check_edits({adapter, config} = store, run, last_epoch, stale_cursor) do
-    assert {:ok, epoch} = adapter.claim(config, run, 0)
+    assert {:ok, epoch} = adapter.claim(config, run, 1)
     refute is_nil(epoch)
     assert {:error, :fenced} = adapter.append(config, run, [record("stale")], last_epoch)
 
-    assert {:error, :stale_selection} = adapter.claim(config, run, 1)
+    assert {:error, :stale_selection} = adapter.claim(config, run, 2)
+
     edit = %{"type" => "edit", "program_version" => "v2"}
     assert {:error, :stale_preview} = adapter.commit_edit(config, run, stale_cursor, edit)
     assert {:ok, next_epoch} = adapter.append(config, run, [record(6)], epoch)
@@ -59,8 +66,8 @@ defmodule Sturdy.StoreContract do
     assert {:error, :fenced} = adapter.append(config, run, [record("stale")], next_epoch)
     assert {:ok, nil} = adapter.append(config, run, [record(7)], nil)
 
-    assert {:error, :stale_selection} = adapter.claim(config, run, 0)
-    assert {:ok, edited_epoch} = adapter.claim(config, run, 1)
+    assert {:error, :stale_selection} = adapter.claim(config, run, 1)
+    assert {:ok, edited_epoch} = adapter.claim(config, run, 2)
     refute is_nil(edited_epoch)
     assert {:ok, non_nil_epoch} = adapter.append(config, run, [record(8)], edited_epoch)
     refute is_nil(non_nil_epoch)

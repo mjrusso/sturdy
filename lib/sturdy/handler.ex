@@ -14,9 +14,9 @@ defmodule Sturdy.Handler do
         def dispatch(%Sturdy.Call{name: "echo", args: args}, _config), do: {:ok, args}
       end
 
-  `dispatch/2` returns the outcome when it has one. Work that finishes
-  later returns `:pending` and records its outcome with
-  `Sturdy.complete/3`, from any process:
+  `dispatch/2` runs in the worker process. Return an outcome if it's
+  ready. For slow work, start a separate process and return `:pending`.
+  Any process can record the outcome later with `Sturdy.complete/3`.
 
       def dispatch(%Sturdy.Call{name: "render"} = call, _config) do
         Task.start(fn ->
@@ -26,15 +26,13 @@ defmodule Sturdy.Handler do
         :pending
       end
 
-  The worker runs `dispatch/2` in its own process, so long work belongs in
-  another process.
-
   If the restarted program reaches a pending call, Sturdy can dispatch it
   again with `resumed?: true` and the stored `data`. Overdue calls time out
   before redispatch. Use the IDs in the stored data to find the existing work
   or resend the request with the same idempotency key. A call key is unique
-  only within its run, so include `call.run_id` in idempotency keys a
-  service shares across runs.
+  only within a segment of a run: a program that continues as new can make
+  the same request in each segment. Build idempotency keys from
+  `call.run_id`, `call.segment`, and `call.key`.
 
   Save IDs learned during dispatch, such as a job ID, with
   `Sturdy.put_data/2`. Each data field keeps its first value, so choose the
@@ -62,8 +60,8 @@ defmodule Sturdy.Handler do
   worker can keep waiting. On redispatch, `Jobs.outcome/2` can recover the
   result using the saved job ID.
 
-      def prepare(%Sturdy.Call{run_id: run_id, key: key}, _config) do
-        %{"submission" => run_id <> "/" <> key}
+      def prepare(%Sturdy.Call{run_id: run_id, segment: segment, key: key}, _config) do
+        %{"submission" => Enum.join([run_id, segment, key], "/")}
       end
 
       def dispatch(%Sturdy.Call{data: %{"job_id" => job_id}}, jobs) do
@@ -74,15 +72,21 @@ defmodule Sturdy.Handler do
         {:ok, job_id} =
           Jobs.submit_or_get(jobs, call.args,
             idempotency_key: call.data["submission"],
-            callback: %{"run_id" => call.run_id, "call_key" => call.key}
+            callback: %{
+              "run_id" => call.run_id,
+              "segment" => call.segment,
+              "call_key" => call.key
+            }
           )
 
         :ok = Sturdy.put_data(call, %{"job_id" => job_id})
         Jobs.outcome(jobs, job_id)
       end
 
-      def job_finished(store, %{"run_id" => run_id, "call_key" => key}, outcome) do
-        with {:ok, journal} <- Sturdy.journal(store, run_id),
+      def job_finished(store, callback, outcome) do
+        %{"run_id" => run_id, "segment" => segment, "call_key" => key} = callback
+
+        with {:ok, journal} <- Sturdy.journal(store, run_id, segment: segment),
              %Sturdy.Call{} = call <- Sturdy.Journal.call(journal, key) do
           Sturdy.complete(call, outcome)
         end
@@ -118,9 +122,9 @@ defmodule Sturdy.Handler do
   """
 
   @doc """
-  Optional. Returns a JSON-compatible map that Sturdy records as the
-  `call` record's `data`. Choose IDs and build metadata here. Leave
-  external work to `dispatch/2`. Without it, `data` starts empty.
+  Returns the initial `call.data` as a JSON-compatible map. Use this
+  optional callback to choose IDs before Sturdy records the call. Leave
+  external work to `dispatch/2`. If you omit `prepare/2`, `data` starts empty.
   """
   @callback prepare(Sturdy.Call.t(), config :: term()) :: map()
 

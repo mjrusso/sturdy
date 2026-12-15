@@ -5,22 +5,24 @@ defmodule Sturdy.Program do
   restarts from the top, matching calls return their recorded outcomes.
 
   Make these calls from the program's main process or from a
-  `parallel_map/2` branch. A call from any other process raises.
+  `parallel_map/2` branch. Calls from other processes raise. Only the
+  main process can call `continue_as_new/1`.
   Runtime adapters connect these functions to the worker through
   `Sturdy.Runtime.Program`.
 
   ## Journal payloads
 
-  Call arguments, outcomes, handler data, signals, and program return
-  values go through a JSON round trip. Use UTF-8 strings, numbers, proper
-  lists, and plain maps with string or atom keys other than `nil`.
-  Sturdy converts atom keys and atom values to strings, with `nil`, `true`,
-  and `false` preserved as values. For example, `%{status: :approved}`
+  Sturdy normalizes inputs, call arguments, outcomes, handler data,
+  signals, and return values through JSON. Use UTF-8 strings, numbers,
+  atoms, proper lists, and plain maps. Map keys must be strings or atoms
+  other than `nil`.
+
+  Atom keys become strings. Atom values also become strings except for
+  `nil`, `true`, and `false`. For example, `%{status: :approved}`
   becomes `%{"status" => "approved"}`.
 
   Convert tuples, structs, and PIDs before passing them as payloads.
-  Map keys must be unique after conversion. The runtime adapter defines
-  what a worker can pass as its initial `:input`.
+  Map keys must be unique after conversion.
   """
 
   @context :sturdy_program
@@ -56,7 +58,8 @@ defmodule Sturdy.Program do
   `exclusive:` on a matching recorded call ends the attempt and the worker
   reports `{:failed, {:raised, message}}` to the owner.
   """
-  @spec call(String.t(), term(), keyword()) :: {:ok, term()} | {:error, term()} | :timeout
+  @spec call(String.t(), term(), keyword()) ::
+          {:ok, Sturdy.Runtime.json_value()} | {:error, Sturdy.Runtime.json_value()} | :timeout
   def call(name, args, opts \\ []) when is_binary(name) do
     if String.starts_with?(name, "sturdy.") do
       raise ArgumentError,
@@ -124,7 +127,7 @@ defmodule Sturdy.Program do
   `:timeout` if that record comes before a signal. The default,
   `:infinity`, waits without a deadline.
   """
-  @spec next_signal(String.t(), keyword()) :: term() | :timeout
+  @spec next_signal(String.t(), keyword()) :: Sturdy.Runtime.json_value() | :timeout
   def next_signal(topic, opts \\ []) when is_binary(topic) do
     opts = Keyword.validate!(opts, [:timeout])
 
@@ -151,6 +154,43 @@ defmodule Sturdy.Program do
   def now do
     {:ok, ms} = record_call("sturdy.now", %{}, [])
     ms
+  end
+
+  @doc """
+  Ends the current segment and starts the next one with `state` as the
+  program's input. This function never returns.
+
+  Use it at the end of a round in a long-running loop. If the worker
+  restarts, it replays only the current round. Buffered signals carry
+  over. Calls, outcomes, and resource reservations stay in the old segment.
+
+  The next segment receives `state` in normalized
+  [journal payload format](#module-journal-payloads). Calling this function
+  from a `parallel_map/2` branch or passing an invalid state raises
+  `ArgumentError`.
+  """
+  @spec continue_as_new(term()) :: no_return()
+  def continue_as_new(state) do
+    {channel, branch} = context!()
+
+    unless branch == [] do
+      raise ArgumentError,
+            "continue_as_new can be called only from the program's main process, " <>
+              "not from a parallel_map branch"
+    end
+
+    # The worker ends the attempt instead of replying.
+    _reply = request(channel, {:continue, branch, continue_state(state)})
+    raise "the worker answered a continue_as_new request"
+  end
+
+  defp continue_state(state) do
+    Sturdy.Key.json(state)
+  rescue
+    error in ArgumentError ->
+      reraise ArgumentError,
+              "invalid continue_as_new state: " <> Exception.message(error),
+              __STACKTRACE__
   end
 
   defp request({module, state}, request), do: module.request(state, request)

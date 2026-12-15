@@ -60,7 +60,9 @@ defmodule Sturdy.PreviewTest do
     assert preview.outcome == {:returned, ["A", "B"]}
     assert agents(preview.reused) == ["a", "b"]
     assert Enum.map(preview.reused, & &1.outcome) == [{:ok, "A"}, {:ok, "B"}]
-    assert {preview.new_calls, preview.pending, preview.not_reached} == {[], [], []}
+
+    assert {preview.new_calls, preview.pending, preview.not_reached} ==
+             {[], [], []}
 
     assert {:ok, ^before, _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
     assert preview.cursor == length(before)
@@ -115,8 +117,10 @@ defmodule Sturdy.PreviewTest do
 
     {:ok, preview} = preview(ctx, :wait)
 
-    assert [%{position: 0, outcome: {:ok, "first"}}, %{position: 1, outcome: nil} = blocked] =
-             preview.new_calls
+    assert [
+             %{position: 0, outcome: {:ok, "first"}},
+             %{position: 1, outcome: nil} = blocked
+           ] = preview.new_calls
 
     assert preview.outcome == {:waiting, [blocked]}
     assert preview.cursor == 1
@@ -143,7 +147,9 @@ defmodule Sturdy.PreviewTest do
                entry: {__MODULE__, :clock}
              )
 
-    assert [%Sturdy.Call{kind: :now, at: nil} = clock] = preview.new_calls
+    assert [%Sturdy.Call{kind: :now, at: nil} = clock] =
+             preview.new_calls
+
     assert preview.outcome == {:waiting, [clock]}
   end
 
@@ -164,7 +170,11 @@ defmodule Sturdy.PreviewTest do
              )
 
     assert preview.outcome == {:returned, 123}
-    assert [%{key: ^key, outcome: {:ok, 123}}] = preview.reused
+
+    # The clock's result is folded only in the preview.
+    assert [%{key: ^key, outcome: {:ok, 123}}] =
+             preview.reused
+
     assert {:ok, [^call], _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
   end
 
@@ -206,7 +216,7 @@ defmodule Sturdy.PreviewTest do
 
     assert {:ok, fresh} = preview(ctx, :wait)
     assert :ok = Sturdy.commit_edit(fresh)
-    assert {:error, :stale_preview} = Sturdy.commit_edit(%{fresh | program_version: "v3"})
+    assert {:error, :stale_preview} = Sturdy.commit_edit(fresh)
 
     assert {:ok, [^old_wait, signal, %{"type" => "edit", "program_version" => "v2"} = edit], _} =
              Sturdy.Store.load(store, run, nil)
@@ -221,7 +231,7 @@ defmodule Sturdy.PreviewTest do
   test "a result recorded before its call identifies the reused request", ctx do
     args = %{"label" => "first"}
     key = Sturdy.Key.key([], Sturdy.Key.fingerprint("question", args), [], 0)
-    result = Sturdy.Journal.result_record(key, {:ok, "early"}, [])
+    result = Sturdy.Journal.Record.result(1, key, {:ok, "early"}, [])
     {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, [result], nil)
 
     assert {:ok, preview} =
@@ -248,14 +258,15 @@ defmodule Sturdy.PreviewTest do
   end
 
   test "preview and execution report the same invalid call without recording it", ctx do
-    for input <- [
-          {%{}, [timeout: "5"]},
-          {%{}, [timeout: -1]},
-          {%{}, [exclusive: :agent]},
-          {%{"invalid" => {:tuple, 1}}, []},
-          {%{"invalid" => [1 | :invalid]}, []}
+    for request <- [
+          "string timeout",
+          "negative timeout",
+          "atom resource",
+          "tuple",
+          "improper list"
         ] do
-      assert_call_failure(ctx, input)
+      ctx = %{ctx | id: "#{ctx.id}-#{request}"}
+      assert_call_failure(ctx, request)
       assert {:ok, [%{"type" => "version"}], _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
     end
   end
@@ -266,6 +277,7 @@ defmodule Sturdy.PreviewTest do
 
     call = %{
       "type" => "call",
+      "segment" => 1,
       "key" => key,
       "name" => "prompt",
       "args" => %{},
@@ -278,16 +290,18 @@ defmodule Sturdy.PreviewTest do
     }
 
     {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, [call], nil)
-    input = {%{}, [exclusive: "agent:a"]}
 
-    assert assert_call_failure(ctx, input) =~ "cannot change exclusive resource for recorded call"
+    assert assert_call_failure(ctx, "resource a") =~
+             "cannot change exclusive resource for recorded call"
 
     assert {:ok, [^call, %{"type" => "version"}], _cursor} =
              Sturdy.Store.load(ctx.store, ctx.id, nil)
 
     {:ok, journal} = Sturdy.journal(ctx.store, ctx.id)
     :ok = Sturdy.complete(Sturdy.Journal.call(journal, key), {:ok, "already answered"})
-    assert assert_call_failure(ctx, input) =~ "cannot change exclusive resource for recorded call"
+
+    assert assert_call_failure(ctx, "resource a") =~
+             "cannot change exclusive resource for recorded call"
   end
 
   @tag :capture_log
@@ -318,9 +332,17 @@ defmodule Sturdy.PreviewTest do
     end)
   end
 
-  def parallel_call({args, opts}) do
+  def parallel_call(request) do
+    {args, opts} = call_request(request)
     Sturdy.Program.parallel_map([:one], fn _ -> Sturdy.Program.call("prompt", args, opts) end)
   end
+
+  defp call_request("string timeout"), do: {%{}, [timeout: "5"]}
+  defp call_request("negative timeout"), do: {%{}, [timeout: -1]}
+  defp call_request("atom resource"), do: {%{}, [exclusive: :agent]}
+  defp call_request("tuple"), do: {%{"invalid" => {:tuple, 1}}, []}
+  defp call_request("improper list"), do: {%{"invalid" => [1 | :invalid]}, []}
+  defp call_request("resource a"), do: {%{}, [exclusive: "agent:a"]}
 
   defp assert_call_failure(ctx, input) do
     runtime = {Sturdy.Runtime.Process, []}
@@ -511,7 +533,7 @@ defmodule Sturdy.PreviewTest do
     runtime =
       {OrderedRuntime, requests: [{:call, [], "question", %{}, []}], raise_on_stop: "stop failed"}
 
-    assert {:error, {:cleanup, {:ok, %{outcome: {:waiting, [_]}, cursor: 0}}, diagnostic}} =
+    assert {:error, {:cleanup, {:ok, %{outcome: {:waiting, [_]}}}, diagnostic}} =
              Sturdy.preview_edit(
                program_version: "v2",
                store: ctx.store,
@@ -623,7 +645,7 @@ defmodule Sturdy.PreviewTest do
 
   test "malformed deciding results are reported before startup", ctx do
     runtime = {OrderedRuntime, error: :unexpected_start}
-    result = %{"type" => "result", "key" => "old-call"}
+    result = %{"type" => "result", "segment" => 1, "key" => "old-call"}
 
     for {fields, message} <- [
           {%{}, "must have exactly one of ok or error"},
@@ -656,13 +678,15 @@ defmodule Sturdy.PreviewTest do
         run_id: ctx.id,
         store: ctx.store,
         entry: {Programs, :chain_longer},
-        input: %{test: self()},
+        input: input(),
         program_version: "v2",
         handler: {Sturdy.TestHandler, self()},
         owner: self()
       ]
 
-      assert {:ok, %Preview{outcome: {:waiting, [_]}} = preview} = Sturdy.preview_edit(options)
+      assert {:ok, %Preview{outcome: {:waiting, [_]}} = preview} =
+               Sturdy.preview_edit(options)
+
       assert preview.program_version == "v2"
       assert :ok = Sturdy.commit_edit(preview)
       assert {:ok, %{program_version: "v2"}} = Sturdy.journal(ctx.store, ctx.id)
@@ -677,12 +701,6 @@ defmodule Sturdy.PreviewTest do
       assert_raise ArgumentError, ~r/the :program_version option is required/, fn ->
         Sturdy.preview_edit(store: ctx.store, run_id: ctx.id, entry: {Programs, :chain})
       end
-
-      assert {:ok, preview} = preview(ctx, :chain)
-
-      assert_raise ArgumentError, ~r/program_version must be a nonempty string/, fn ->
-        Sturdy.commit_edit(%{preview | program_version: nil})
-      end
     end
 
     test "an edit committed under a running worker fences it", ctx do
@@ -695,7 +713,7 @@ defmodule Sturdy.PreviewTest do
           run_id: ctx.id,
           store: ctx.store,
           entry: {Programs, :chain_longer},
-          input: %{test: self()},
+          input: input(),
           program_version: "v2"
         )
 
@@ -714,7 +732,7 @@ defmodule Sturdy.PreviewTest do
           run_id: ctx.id,
           store: ctx.store,
           entry: {Programs, :chain},
-          input: %{test: self()},
+          input: input(),
           program_version: "v1"
         )
 
@@ -731,7 +749,7 @@ defmodule Sturdy.PreviewTest do
       call = assert_dispatched("b")
 
       assert {:ok, journal} = Sturdy.journal(ctx.store, ctx.id)
-      assert journal.returned == nil
+      assert journal.ended == nil
 
       assert [%Sturdy.Call{key: key, kind: :call, store: store}] =
                Sturdy.Journal.pending(journal)
@@ -761,12 +779,14 @@ defmodule Sturdy.PreviewTest do
         run_id: ctx.id,
         runtime: {Sturdy.Runtime.Process, []},
         entry: {Programs, program},
-        input: %{test: self(), timeout: :infinity},
+        input: input(),
         program_version: "v2"
       ],
       timeout: timeout
     )
   end
+
+  defp input, do: %{test: Sturdy.TestProcess.name(), timeout: "infinity"}
 
   defp agents(calls), do: calls |> Enum.map(& &1.args["agent"]) |> Enum.sort()
 
@@ -785,7 +805,7 @@ defmodule Sturdy.PreviewTest do
       owner: self(),
       entry: {Programs, program},
       program_version: "v1",
-      input: %{test: self()}
+      input: input()
     ]
 
     options = Keyword.merge(options, extra)

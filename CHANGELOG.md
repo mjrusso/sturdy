@@ -7,6 +7,12 @@ the top and reusing recorded outcomes for matching calls.
 
 - Programs can request external work, wait for signals, read recorded time,
   sleep, and run branches concurrently.
+- Programs can end a segment with `Sturdy.Program.continue_as_new/1`. The
+  next segment starts from the given state and replays nothing from
+  earlier segments. Buffered signals carry over.
+- Hosts can read any segment with `Sturdy.journal/3`. A journal's
+  `ended` field says how the segment ended. A call is identified by its
+  run ID, segment, and key.
 - Hosts can send signals and record outcomes while a worker is stopped.
   They can inspect the selected program version, recorded calls and
   outcomes, and the program's return value.

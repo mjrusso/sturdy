@@ -129,7 +129,7 @@ defmodule Sturdy.Check do
     "Elixir.KeyError" => ~w(exception/1),
     "Elixir.RuntimeError" => ~w(exception/1),
     "Elixir.Sturdy.Program" =>
-      ~w(call/2 call/3 next_signal/1 next_signal/2 now/0 parallel_map/2 sleep/1)
+      ~w(call/2 call/3 continue_as_new/1 next_signal/1 next_signal/2 now/0 parallel_map/2 sleep/1)
   }
 
   @instructions %{

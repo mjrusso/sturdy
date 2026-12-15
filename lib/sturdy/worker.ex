@@ -28,11 +28,16 @@ defmodule Sturdy.Worker do
     * `:program_version` (required): a nonempty string naming the version
       of the supplied code, such as `"v1"` or a commit hash. For an
       unfinished run, supply the version selected by the journal. Read it
-      from `Sturdy.journal/2`. If no version is selected, the worker records
+      from `Sturdy.journal/3`. If no version is selected, the worker records
       the supplied version.
       A worker can report a finished run's stored return value with any
       valid version label.
-    * `:input`: the program's input. Default `nil`.
+    * `:input`: the program's input in the first segment, a
+      [journal payload](Sturdy.Program.html#module-journal-payloads).
+      The program receives it in normalized form, so `%{round: 1}` arrives
+      as `%{"round" => 1}`. Later segments start with the state passed to
+      `Sturdy.Program.continue_as_new/1`, and ignore `:input`. Default
+      `nil`.
     * `:handler`: `{module, config}` implementing `Sturdy.Handler` for
       external calls.
     * `:owner`: the PID that receives the run's events. `start_link/1`
@@ -47,6 +52,9 @@ defmodule Sturdy.Worker do
     * `{:waiting, calls}`: every branch of the program is waiting for a
       call's outcome. `calls` holds a `Sturdy.Call` for each. See
       [When the program waits](#module-when-the-program-waits).
+    * `{:continued, segment, state}`: the program called
+      `Sturdy.Program.continue_as_new/1`, and the run started segment
+      `segment` with `state` as its input. The worker keeps running.
     * `{:returned, value}`: the program returned `value`, now or in an
       earlier attempt. The worker stops.
     * `{:failed, reason}`: the worker encountered a failure and stops. See
@@ -102,9 +110,10 @@ defmodule Sturdy.Worker do
   claim errors report `{:failed, {:claim, reason}}`. If edits keep
   committing while the worker claims the run, a conditional claim retries
   up to three times before reporting `{:failed, {:claim, :contention}}`.
-  If the worker sees a version mismatch on an unfinished run before claiming it,
-  it reports `{:failed, {:program_version_mismatch, supplied, selected}}`.
-  If it first sees the mismatch after the claim, it reports `:fenced`.
+  If the run's selected version differs from `:program_version`, it reports
+  `{:failed, {:program_version_mismatch, supplied, selected}}`. The worker
+  checks the version before it claims the run, so a mismatched worker
+  doesn't take the run from its current worker.
   Journal read and write failures report
   `{:failed, {:store, operation, reason}}`.
   Invalid journal metadata reports `{:failed, {:journal, message}}`.
@@ -112,6 +121,8 @@ defmodule Sturdy.Worker do
   A call made by a run started without `:handler` reports
   `{:failed, {:no_handler, name}}`.
   Runtime reply failures report `{:failed, {:runtime, :reply, message}}`.
+  If the runtime fails to stop at `continue_as_new/1`, the worker reports
+  `{:failed, {:runtime, :stop, message}}` and leaves the segment unfinished.
 
   The worker sends these failures to its owner as
   `{:sturdy, worker_pid, run_id, {:failed, reason}}` and then exits normally.
@@ -123,6 +134,7 @@ defmodule Sturdy.Worker do
   alias Sturdy.Call
   alias Sturdy.Callback
   alias Sturdy.Journal
+  alias Sturdy.Journal.Record
   alias Sturdy.Key
   alias Sturdy.Replay
   alias Sturdy.Store
@@ -151,6 +163,7 @@ defmodule Sturdy.Worker do
   @typedoc "The payload of a `{:sturdy, worker_pid, run_id, event}` message."
   @type event ::
           {:waiting, [Sturdy.Call.t()]}
+          | {:continued, pos_integer(), Sturdy.Runtime.json_value()}
           | {:returned, Sturdy.Runtime.json_value()}
           | {:failed, failure()}
           | :fenced
@@ -166,7 +179,7 @@ defmodule Sturdy.Worker do
           | {:journal, String.t()}
           | {:handler, :prepare | :dispatch, String.t()}
           | {:no_handler, String.t()}
-          | {:runtime, :reply, String.t()}
+          | {:runtime, :reply | :stop, String.t()}
 
   @journal_poll_interval 1_000
   @claim_retries 3
@@ -212,8 +225,9 @@ defmodule Sturdy.Worker do
   @doc """
   Starts a worker. If a worker already registered the same store and run
   ID on this node, returns `{:error, {:already_started, pid}}`. Raises
-  `ArgumentError` for an unknown option, a missing required option, or an
-  invalid `:program_version`.
+  `ArgumentError` for an unknown option, a missing required option, an
+  invalid `:program_version`, or an `:input` outside the journal payload
+  format.
 
   A successful start returns `{:ok, pid}`. The worker loads the journal and
   claims the run asynchronously. The owner receives read and claim failures
@@ -243,11 +257,30 @@ defmodule Sturdy.Worker do
 
     version = Keyword.fetch!(options, :program_version)
 
-    unless Journal.valid_program_version?(version) do
+    unless Record.valid_program_version?(version) do
       raise ArgumentError, ":program_version must be a nonempty string, got: #{inspect(version)}"
     end
 
-    options
+    case Keyword.fetch(options, :input) do
+      {:ok, input} -> Keyword.put(options, :input, input_json(input))
+      :error -> options
+    end
+  end
+
+  @doc false
+  @spec supplied_input(keyword()) :: Journal.supplied_input()
+  def supplied_input(options) do
+    case Keyword.fetch(options, :input) do
+      {:ok, input} -> {:supplied, input}
+      :error -> :none
+    end
+  end
+
+  defp input_json(input) do
+    Key.json(input)
+  rescue
+    error in ArgumentError ->
+      reraise ArgumentError, "invalid :input: " <> Exception.message(error), __STACKTRACE__
   end
 
   @doc false
@@ -269,10 +302,11 @@ defmodule Sturdy.Worker do
       runtime: Keyword.fetch!(options, :runtime),
       entry: Keyword.fetch!(options, :entry),
       program_version: Keyword.get(options, :program_version),
-      input: Keyword.get(options, :input),
+      input: supplied_input(options),
       handler: Keyword.get(options, :handler),
       owner: Keyword.fetch!(options, :owner),
       epoch: nil,
+      generation: nil,
       journal: Journal.new(id, store),
       cursor: nil,
       attempt: nil,
@@ -363,7 +397,9 @@ defmodule Sturdy.Worker do
   ## Attempts
 
   defp start_attempt(state) do
-    case Callback.start_runtime(state.runtime, state.entry, state.input) do
+    input = Journal.program_input(state.journal, state.input)
+
+    case Callback.start_runtime(state.runtime, state.entry, input) do
       {:ok, handle} ->
         attempt = %Attempt{
           handle: handle,
@@ -387,7 +423,7 @@ defmodule Sturdy.Worker do
       |> Enum.reject(&MapSet.member?(attempt.reached, &1))
       |> Enum.sort()
 
-    record = Journal.returned_record(value, unused_calls)
+    record = Record.returned(value, unused_calls)
     append(state, [record])
   end
 
@@ -402,6 +438,29 @@ defmodule Sturdy.Worker do
     end
   end
 
+  # The old attempt stops before the boundary is read back, so outcomes the
+  # read delivers can't reach the old segment's reply targets.
+  defp continue_segment(%{attempt: attempt} = state, input) do
+    {adapter, _opts} = state.runtime
+    state = %{state | attempt: nil}
+
+    case Callback.ok(fn -> adapter.stop(attempt.handle) end, "runtime stop/1") do
+      :ok -> start_segment(state, input)
+      {:error, diagnostic} -> fail(state, {:runtime, :stop, diagnostic})
+    end
+  end
+
+  defp start_segment(state, input) do
+    segment = state.journal.segment + 1
+    Enum.each(state.active, fn {_key, activation} -> cancel_timer(activation) end)
+    state = %{state | attempts: 0, active: %{}}
+
+    with {:ok, state} <- append(state, [Record.continued(segment, input)]) do
+      tell(state, {:continued, segment, input})
+      start_attempt(state)
+    end
+  end
+
   ## Requests from the program
 
   defp request(state, ref, request) do
@@ -409,8 +468,14 @@ defmodule Sturdy.Worker do
       {:error, message} ->
         fail(state, {:raised, message})
 
+      {:continued, input} ->
+        continue_segment(state, input)
+
       {:reply, value, branches} ->
         send_reply(state, ref, value, branches)
+
+      {:fork, children, branches} ->
+        send_reply(state, ref, children, branches)
 
       {:call, plan, branches} ->
         state = put_in(state.attempt.branches, branches)
@@ -427,8 +492,7 @@ defmodule Sturdy.Worker do
 
   defp serve(state, ref, plan, {:wait, branches}) do
     key = plan.entry["key"]
-    record = Journal.recorded(state.journal, key)
-    call = Call.from_record(record, state.id, state.store)
+    call = Journal.to_call(state.journal, Journal.recorded(state.journal, key), state.store)
     call = %{call | branch: plan.branch, resumed?: plan.origin == :recorded}
     target = {plan.branch, ref, call.kind != :sleep}
 
@@ -446,7 +510,7 @@ defmodule Sturdy.Worker do
   end
 
   defp apply_transition(state, {:new_call, fields, prepare?}) do
-    record = Journal.call_record(fields, System.system_time(:millisecond))
+    record = Record.call(fields, System.system_time(:millisecond))
 
     with {:ok, record} <- prepare_record(state, record, prepare?) do
       append(state, Replay.new_records(record))
@@ -555,7 +619,7 @@ defmodule Sturdy.Worker do
           # it handles a deadline message that may already be queued.
           {:outcome, outcome, deps} ->
             state = put_in(state.active[key], %Activation{token: token, timer: timer})
-            append(state, [Journal.result_record(key, outcome, deps)])
+            append(state, [Record.result(call.segment, key, outcome, deps)])
 
           {:no_handler, _name} = reason ->
             fail(state, reason)
@@ -587,21 +651,21 @@ defmodule Sturdy.Worker do
   defp deadline_reached(state, key, kind) do
     if Journal.suspended?(state.journal, key),
       do: {:ok, %{state | active: Map.delete(state.active, key)}},
-      else: append(state, [Replay.deadline_record(key, kind)])
+      else: append(state, [Replay.deadline_record(state.journal.segment, key, kind)])
   end
 
   ## The journal
 
   defp deliver(state, key) do
     {activation, active} = Map.pop(state.active, key)
-
-    case activation do
-      %Activation{timer: timer} when is_reference(timer) -> Process.cancel_timer(timer)
-      _ -> :ok
-    end
-
+    cancel_timer(activation)
     reply_target(%{state | active: active}, key)
   end
+
+  defp cancel_timer(%Activation{timer: timer}) when is_reference(timer),
+    do: Process.cancel_timer(timer)
+
+  defp cancel_timer(_activation), do: :ok
 
   defp reply_target(%{attempt: nil} = state, _key), do: {:ok, state}
 
@@ -636,9 +700,16 @@ defmodule Sturdy.Worker do
   defp schedule_journal_poll(state, _needed?), do: state
 
   defp append(state, records) do
+    with {:ok, state} <- store_append(state, records), do: refresh(state)
+  end
+
+  # The worker appends only to a run that hasn't returned, so each of its
+  # `continued` records advances the generation.
+  defp store_append(state, records) do
     case Store.append(state.store, state.id, records, state.epoch) do
       {:ok, epoch} ->
-        refresh(%{state | epoch: epoch})
+        generation = state.generation + Store.selection_generation(records)
+        {:ok, %{state | epoch: epoch, generation: generation}}
 
       {:error, :fenced} ->
         {:stop, :fenced, state}
@@ -673,31 +744,35 @@ defmodule Sturdy.Worker do
     end
   end
 
-  defp check_selection(state, %{selection_generation: generation})
-       when state.epoch != nil and state.journal.selection_generation != generation,
-       do: {:stop, :fenced, state}
+  defp check_selection(state, journal) do
+    with :ok <- check_generation(state, journal), do: check_version(state, journal)
+  end
+
+  # While the worker holds the claim, only its own `continued` records may
+  # change the generation, and `state.generation` counts them. Any other
+  # change to the version or input also changes the generation, so this
+  # check covers them.
+  defp check_generation(%{epoch: nil}, _journal), do: :ok
+
+  defp check_generation(state, %{selection_generation: generation}) do
+    if generation == state.generation, do: :ok, else: {:stop, :fenced, state}
+  end
 
   # A returned run runs no code, so any version can read its return value.
-  defp check_selection(_state, %{returned: {:returned, _value}}), do: :ok
+  defp check_version(_state, %{ended: {:returned, _value}}), do: :ok
 
-  defp check_selection(%{epoch: nil} = state, %{program_version: version})
+  defp check_version(%{epoch: nil} = state, %{program_version: version})
        when version != nil and version != state.program_version,
        do: fail(state, {:program_version_mismatch, state.program_version, version})
 
-  # A first version record can arrive between the initial read and the claim
-  # without advancing the selection generation.
-  defp check_selection(state, %{program_version: version})
-       when version != nil and version != state.program_version,
-       do: {:stop, :fenced, state}
-
-  defp check_selection(_state, _journal), do: :ok
+  defp check_version(_state, _journal), do: :ok
 
   defp record_version(%{program_version: version, journal: %{program_version: nil}} = state),
-    do: append(state, [Journal.version_record(version)])
+    do: append(state, [Record.version(version)])
 
   defp record_version(state), do: {:ok, state}
 
-  defp apply_journal(%{journal: %{returned: {:returned, value}}} = state, _decided),
+  defp apply_journal(%{journal: %{ended: {:returned, value}}} = state, _decided),
     do: {:stop, {:returned, value}, state}
 
   defp apply_journal(state, decided) do
@@ -747,13 +822,14 @@ defmodule Sturdy.Worker do
     |> Enum.map(fn {key, {branch, _ref, _poll?}} ->
       %{Journal.recorded(state.journal, key) | "branch" => branch}
     end)
-    |> Journal.to_calls(state.id, state.store)
+    |> then(&Journal.to_calls(state.journal, &1, state.store))
   end
 
   defp claim(state, retries_left) do
     case Store.claim(state.store, state.id, state.journal.selection_generation) do
       :stale_selection when retries_left > 0 ->
-        with {:ok, state, _decided} <- load_snapshot(state), do: claim(state, retries_left - 1)
+        with {:ok, state, _decided} <- load_snapshot(state),
+             do: claim(state, retries_left - 1)
 
       :stale_selection ->
         claim_result(state, {:error, :contention})
@@ -763,7 +839,8 @@ defmodule Sturdy.Worker do
     end
   end
 
-  defp claim_result(state, {:ok, epoch}), do: {:ok, %{state | epoch: epoch}}
+  defp claim_result(state, {:ok, epoch}),
+    do: {:ok, %{state | epoch: epoch, generation: state.journal.selection_generation}}
 
   defp claim_result(state, {:error, reason}) when reason in [:claimed_elsewhere, :fenced],
     do: {:stop, :fenced, state}

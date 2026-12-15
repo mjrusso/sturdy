@@ -1,12 +1,34 @@
 defmodule Sturdy.Journal do
   @moduledoc """
-  A run's journal, folded in store order. Get one with `Sturdy.journal/2`.
+  One segment of a run's journal, folded in store order. Get one with
+  `Sturdy.journal/3`.
 
-  Read its `run_id`, `program_version` (the version the run is selected to
-  run), and `returned` (`{:returned, value}` once the program has returned,
-  otherwise `nil`) fields. Read its calls
-  with `calls/1`, `pending/1`, `call/2`, and `outcome/2`. The other fields
-  are internal.
+  Its public fields:
+
+    * `run_id`.
+    * `segment`: the segment's number, counting from 1.
+    * `program_version`: the version the segment is selected to run.
+    * `input`: the segment's input, from the `continued` record that
+      started it, or `:unrecorded` in the first segment.
+    * `ended`: `{:continued, state}` once the program continued into the
+      next segment, `{:returned, value}` once it returned, otherwise `nil`.
+    * `count`: the number of records folded, across all segments. A
+      journal of the same run with a larger `count` has read more records.
+
+  Read the calls with `calls/1`, `pending/1`, `call/2`, and `outcome/2`.
+  The other fields are internal.
+
+  ## Segments
+
+  A program that calls `Sturdy.Program.continue_as_new/1` ends its segment.
+  The next segment starts with no calls and the given state as its input.
+  Records that refer to a call (`call`, `result`, `data`, `timeout`, and
+  `wait_resumed`) carry the `segment` they belong to, because call keys
+  repeat across segments. The fold ignores such a record unless it belongs
+  to the current segment.
+
+  Buffered signals, signal IDs, and the program version carry over to the
+  next segment. Calls, outcomes, waits, and reservations don't carry over.
 
   ## Record types
 
@@ -34,6 +56,14 @@ defmodule Sturdy.Journal do
     * `edit`: selects a replacement `program_version`.
     * `wait_resumed`: `key`, appended when edited code reaches a wait the
       edit suspended.
+    * `continued`: `segment`, the number of the segment it starts, and
+      `state`, that segment's input. The fold ignores one whose `segment`
+      doesn't follow the current segment's, apart from the generation
+      below.
+  Every `edit` and `continued` record before the first
+  `returned` advances the run's
+  [program selection generation](Sturdy.Store.html#module-program-selection-generation),
+  including one the fold otherwise ignores.
 
   Unrecognized records leave the journal state unchanged except for `count`.
   The first `returned` record fixes the outcome and the set of untaken
@@ -53,8 +83,8 @@ defmodule Sturdy.Journal do
   buffered signal or rejoin the queue.
   """
 
-  alias Sturdy.Branches
   alias Sturdy.Call
+  alias Sturdy.Journal.Record
   alias Sturdy.Key
 
   defmodule InvalidRecord do
@@ -63,13 +93,18 @@ defmodule Sturdy.Journal do
   end
 
   @wait "sturdy.next_signal"
+  @keyed ~w(call result data timeout wait_resumed)
 
   @type outcome :: {:ok, term()} | {:error, term()} | :timeout
 
-  @typedoc "A folded journal. Only `run_id`, `program_version`, and `returned` are public."
+  @typedoc """
+  A folded journal. Only `run_id`, `segment`, `program_version`, `input`,
+  `ended`, and `count` are public.
+  """
   @type t :: %__MODULE__{
           run_id: term(),
           store: Sturdy.Store.t() | nil,
+          segment: pos_integer(),
           count: non_neg_integer(),
           calls: %{String.t() => map()},
           holders: %{
@@ -81,14 +116,19 @@ defmodule Sturdy.Journal do
           queued: %{String.t() => :queue.queue(String.t())},
           suspended: %{String.t() => String.t()},
           program_version: String.t() | nil,
+          input: Sturdy.Runtime.json_value() | :unrecorded,
           selection_generation: non_neg_integer(),
-          returned: {:returned, term()} | nil,
+          ended:
+            {:continued, Sturdy.Runtime.json_value()}
+            | {:returned, Sturdy.Runtime.json_value()}
+            | nil,
           unused_calls: [String.t()] | nil
         }
 
-  @derive {Inspect, only: [:run_id, :count, :program_version, :returned]}
+  @derive {Inspect, only: [:run_id, :segment, :count, :program_version, :input, :ended]}
   defstruct run_id: nil,
             store: nil,
+            segment: 1,
             count: 0,
             calls: %{},
             holders: %{},
@@ -98,8 +138,9 @@ defmodule Sturdy.Journal do
             queued: %{},
             suspended: %{},
             program_version: nil,
+            input: :unrecorded,
             selection_generation: 0,
-            returned: nil,
+            ended: nil,
             unused_calls: nil
 
   @doc false
@@ -123,7 +164,54 @@ defmodule Sturdy.Journal do
          do: {:ok, journal, cursor}
   end
 
-  defp load_records(store, run_id) do
+  @doc false
+  # The journals of segment `from` through segment `to`, or through the
+  # current one when `to` is nil, in order, each ended one as it was when it
+  # ended. Also returns the cursor after the last record. Every record is
+  # folded, so a bad record fails the load whichever segments are kept.
+  @spec load_segments(Sturdy.Store.t(), term(), pos_integer(), pos_integer() | nil) ::
+          {:ok, [t(), ...], term()}
+          | {:error, :unknown_segment | {:store, :load, term()} | {:journal, String.t()}}
+  def load_segments(store, run_id, from, to \\ nil) do
+    keep? = &(&1 >= from and (is_nil(to) or &1 <= to))
+
+    with {:ok, records, cursor} <- load_records(store, run_id),
+         {:ok, {current, ended}} <- fold_segments(records, new(run_id, store), keep?) do
+      cond do
+        current.segment < from -> {:error, :unknown_segment}
+        keep?.(current.segment) -> {:ok, Enum.reverse([current | ended]), cursor}
+        true -> {:ok, Enum.reverse(ended), cursor}
+      end
+    end
+  end
+
+  defp fold_segments(records, first, keep?) do
+    {:ok,
+     Enum.reduce(records, {first, []}, fn record, {journal, ended} ->
+       case step(journal, record) do
+         {:ended, journal, next} ->
+           {next, if(keep?.(journal.segment), do: [journal | ended], else: ended)}
+
+         {:same, next} ->
+           {next, ended}
+       end
+     end)}
+  rescue
+    error in InvalidRecord -> {:error, {:journal, error.message}}
+  end
+
+  # Folds one record. When it starts the next segment, also returns the
+  # journal of the segment it ended.
+  defp step(journal, record) do
+    {next, _decided} = advance(journal, record)
+
+    if next.segment > journal.segment,
+      do: {:ended, %{journal | ended: {:continued, next.input}}, next},
+      else: {:same, next}
+  end
+
+  @doc false
+  def load_records(store, run_id) do
     case Sturdy.Store.load(store, run_id, nil) do
       {:ok, _records, _cursor} = ok -> ok
       {:error, reason} -> {:error, {:store, :load, reason}}
@@ -156,9 +244,14 @@ defmodule Sturdy.Journal do
 
   defp fold_decisions(journal, records) do
     Enum.reduce(records, {journal, []}, fn record, {journal, keys} ->
-      {next, decided} = fold_record(journal, record)
-      {%{next | count: journal.count + 1}, if(decided, do: [decided | keys], else: keys)}
+      {next, decided} = advance(journal, record)
+      {next, if(decided, do: [decided | keys], else: keys)}
     end)
+  end
+
+  defp advance(journal, record) do
+    {next, decided} = fold_record(journal, record)
+    {%{next | count: journal.count + 1}, decided}
   end
 
   @doc """
@@ -166,7 +259,9 @@ defmodule Sturdy.Journal do
   `call/2`, it finds an outcome recorded before its call.
   """
   @spec outcome(t(), String.t()) :: {outcome(), [String.t()]} | nil
-  def outcome(journal, key), do: Map.get(journal.outcomes, key)
+  def outcome(journal, key) do
+    Map.get(journal.outcomes, key)
+  end
 
   @doc """
   The recorded call with `key`, with its outcome, or `nil`. Pass a pending
@@ -175,8 +270,7 @@ defmodule Sturdy.Journal do
   """
   @spec call(t(), String.t()) :: Call.t() | nil
   def call(journal, key) do
-    if record = recorded(journal, key),
-      do: with_outcome(Call.from_record(record, journal.run_id, journal.store), journal)
+    if record = recorded(journal, key), do: hd(read_calls(journal, [record]))
   end
 
   @doc false
@@ -185,27 +279,37 @@ defmodule Sturdy.Journal do
 
   @doc "Every recorded call, with its outcome, ordered by branch and position."
   @spec calls(t()) :: [Call.t()]
-  def calls(journal) do
-    journal.calls
-    |> Map.values()
-    |> to_calls(journal.run_id, journal.store)
+  def calls(journal), do: read_calls(journal, Map.values(journal.calls))
+
+  defp read_calls(journal, records) do
+    journal
+    |> to_calls(records, journal.store)
     |> Enum.map(&with_outcome(&1, journal))
   end
 
   @doc false
   @spec with_outcome(Call.t(), t()) :: Call.t()
   def with_outcome(call, journal) do
-    case outcome(journal, call.key) do
-      {outcome, deps} -> %{call | outcome: outcome, outcome_deps: deps}
-      nil -> call
+    case journal.outcomes[call.key] do
+      {outcome, deps} ->
+        %{call | outcome: outcome, outcome_deps: deps}
+
+      nil ->
+        call
     end
   end
 
   @doc false
-  @spec to_calls([map()], term(), Sturdy.Store.t() | nil) :: [Call.t()]
-  def to_calls(records, run_id, store) do
+  @spec to_call(t(), map(), Sturdy.Store.t() | nil) :: Call.t()
+  def to_call(journal, record, store) do
+    Call.from_record(record, journal.run_id, store)
+  end
+
+  @doc false
+  @spec to_calls(t(), [map()], Sturdy.Store.t() | nil) :: [Call.t()]
+  def to_calls(journal, records, store) do
     records
-    |> Enum.map(&Call.from_record(&1, run_id, store))
+    |> Enum.map(&to_call(journal, &1, store))
     |> Enum.sort_by(&{&1.branch, &1.position})
   end
 
@@ -241,10 +345,8 @@ defmodule Sturdy.Journal do
   """
   @spec pending(t()) :: [Call.t()]
   def pending(journal) do
-    journal.calls
-    |> Map.values()
-    |> Enum.reject(&Map.has_key?(journal.outcomes, &1["key"]))
-    |> to_calls(journal.run_id, journal.store)
+    records = Enum.reject(Map.values(journal.calls), &Map.has_key?(journal.outcomes, &1["key"]))
+    read_calls(journal, records)
   end
 
   @doc false
@@ -277,75 +379,43 @@ defmodule Sturdy.Journal do
     %{journal | holders: holders}
   end
 
-  @doc false
-  def call_record(fields, at), do: Map.merge(fields, %{"type" => "call", "at" => at})
+  @typedoc false
+  @type supplied_input :: {:supplied, Sturdy.Runtime.json_value()} | :none
 
   @doc false
-  def result_record(key, {status, value}, deps),
-    do: %{"type" => "result", "key" => key, Atom.to_string(status) => value, "deps" => deps}
-
-  @doc false
-  def data_record(key, data), do: %{"type" => "data", "key" => key, "data" => data}
-
-  @doc false
-  def wait_resumed_record(key), do: %{"type" => "wait_resumed", "key" => key}
-
-  @doc false
-  def timeout_record(key), do: %{"type" => "timeout", "key" => key}
-
-  @doc false
-  def returned_record(value, unused_calls),
-    do: %{"type" => "returned", "value" => value, "unused_calls" => unused_calls}
-
-  @doc false
-  def edit_record(version), do: %{"type" => "edit", "program_version" => version}
-
-  @doc false
-  def version_record(version), do: %{"type" => "version", "program_version" => version}
-
-  @doc false
-  def valid_program_version?(version), do: string?(version) and version != ""
+  @spec program_input(t(), supplied_input()) :: term()
+  def program_input(%{input: :unrecorded}, {:supplied, input}), do: input
+  def program_input(%{input: :unrecorded}, :none), do: nil
+  def program_input(%{input: input}, _supplied), do: input
 
   @doc false
   def project_call(journal, fields), do: elem(reserve_call(journal, fields), 0)
 
   @doc false
-  def preview_snapshot(journal), do: suspend_waits(%{journal | returned: nil})
+  def preview_snapshot(journal), do: suspend_waits(%{journal | ended: nil})
 
-  defp fold_record(%{returned: {:returned, _}} = journal, _record), do: {journal, nil}
+  defp fold_record(%{ended: {:returned, _}} = journal, _record), do: {journal, nil}
 
-  defp fold_record(journal, %{"type" => "call"} = record) do
-    key = record_key!(record)
+  defp fold_record(journal, record) do
+    if Record.selects?(record),
+      do: fold_type(%{journal | selection_generation: journal.selection_generation + 1}, record),
+      else: fold_type(journal, record)
+  end
 
-    if Map.has_key?(journal.calls, key) do
-      {journal, nil}
-    else
-      validate_data!(Map.get(record, "data", %{}), key, "call")
-
-      call =
-        Map.take(record, ~w(type key name args branch position deps at timeout exclusive data))
-
-      validate_call!(call)
-      journal = put_in(journal.calls[key], call)
-      reserve_call(journal, call)
+  defp fold_type(journal, %{"type" => type} = record) when type in @keyed do
+    case Record.segment!(record) do
+      segment when segment === journal.segment -> fold_keyed(journal, record)
+      _other -> {journal, nil}
     end
   end
 
-  defp fold_record(journal, %{"type" => "data"} = record) do
-    key = record_key!(record)
-
-    case journal.calls do
-      %{^key => call} ->
-        data = validate_data!(record["data"], key, "data")
-        call = Map.update(call, "data", data, &Map.merge(data, &1))
-        {put_in(journal.calls[key], call), nil}
-
-      _ ->
-        {journal, nil}
-    end
+  defp fold_type(journal, %{"type" => "continued"} = record) do
+    if Record.segment!(record) === journal.segment + 1,
+      do: {start_segment(journal, record), nil},
+      else: {journal, nil}
   end
 
-  defp fold_record(journal, %{"type" => "signal"} = record) do
+  defp fold_type(journal, %{"type" => "signal"} = record) do
     id = Map.get(record, "id")
 
     if MapSet.member?(journal.signal_ids, id) do
@@ -359,34 +429,74 @@ defmodule Sturdy.Journal do
     end
   end
 
-  defp fold_record(journal, %{"type" => "edit"} = record) do
+  defp fold_type(journal, %{"type" => "edit"} = record) do
     version = record["program_version"]
 
-    unless valid_program_version?(version),
+    unless Record.valid_program_version?(version),
       do: raise(InvalidRecord, "edit record has invalid program_version")
 
     journal = suspend_waits(journal)
-
-    {%{
-       journal
-       | program_version: version,
-         selection_generation: journal.selection_generation + 1
-     }, nil}
+    {put_version(journal, version), nil}
   end
 
-  defp fold_record(journal, %{"type" => "version"} = record) do
+  defp fold_type(journal, %{"type" => "version"} = record) do
     version = record["program_version"]
 
-    unless valid_program_version?(version),
+    unless Record.valid_program_version?(version),
       do: raise(InvalidRecord, "version record has invalid program_version")
 
-    if journal.program_version,
-      do: {journal, nil},
-      else: {%{journal | program_version: version}, nil}
+    if journal.program_version, do: {journal, nil}, else: {put_version(journal, version), nil}
   end
 
-  defp fold_record(journal, %{"type" => "wait_resumed"} = record) do
-    key = record_key!(record)
+  defp fold_type(journal, %{"type" => "returned"} = record) do
+    unless Map.has_key?(record, "value"), do: raise(InvalidRecord, "invalid returned record")
+
+    unused_calls = record["unused_calls"]
+
+    unless Key.dependency_ids?(unused_calls),
+      do: raise(InvalidRecord, "returned record has invalid unused_calls")
+
+    {%{journal | ended: {:returned, record["value"]}, unused_calls: unused_calls}, nil}
+  end
+
+  defp fold_type(journal, _record), do: {journal, nil}
+
+  defp fold_keyed(journal, %{"type" => "call"} = record) do
+    key = Record.key!(record)
+
+    if Map.has_key?(journal.calls, key) do
+      {journal, nil}
+    else
+      Record.validate_data!(Map.get(record, "data", %{}), key, "call")
+
+      call =
+        Map.take(
+          record,
+          ~w(type segment key name args branch position deps at timeout exclusive data)
+        )
+
+      Record.validate_call!(call)
+      journal = put_in(journal.calls[key], call)
+      reserve_call(journal, call)
+    end
+  end
+
+  defp fold_keyed(journal, %{"type" => "data"} = record) do
+    key = Record.key!(record)
+
+    case journal.calls do
+      %{^key => call} ->
+        data = Record.validate_data!(record["data"], key, "data")
+        call = Map.update(call, "data", data, &Map.merge(data, &1))
+        {put_in(journal.calls[key], call), nil}
+
+      _ ->
+        {journal, nil}
+    end
+  end
+
+  defp fold_keyed(journal, %{"type" => "wait_resumed"} = record) do
+    key = Record.key!(record)
 
     case Map.pop(journal.suspended, key) do
       {nil, _suspended} -> {journal, nil}
@@ -394,8 +504,8 @@ defmodule Sturdy.Journal do
     end
   end
 
-  defp fold_record(journal, %{"type" => "timeout"} = record) do
-    key = record_key!(record)
+  defp fold_keyed(journal, %{"type" => "timeout"} = record) do
+    key = Record.key!(record)
 
     if Map.has_key?(journal.outcomes, key) or Map.has_key?(journal.suspended, key) do
       {journal, nil}
@@ -404,18 +514,18 @@ defmodule Sturdy.Journal do
     end
   end
 
-  defp fold_record(journal, %{"type" => "result"} = record) do
-    key = record_key!(record)
+  defp fold_keyed(journal, %{"type" => "result"} = record) do
+    key = Record.key!(record)
 
     if Map.has_key?(journal.outcomes, key) do
       {journal, nil}
     else
       outcome =
         case record do
-          %{"ok" => _, "error" => _} -> invalid_result!(key)
+          %{"ok" => _, "error" => _} -> Record.invalid_result!(key)
           %{"error" => error} -> {:error, error}
           %{"ok" => value} -> {:ok, value}
-          _ -> invalid_result!(key)
+          _ -> Record.invalid_result!(key)
         end
 
       deps = record["deps"]
@@ -428,29 +538,31 @@ defmodule Sturdy.Journal do
     end
   end
 
-  defp fold_record(journal, %{"type" => "returned"} = record) do
-    unless Map.has_key?(record, "value"), do: raise(InvalidRecord, "invalid returned record")
+  defp start_segment(journal, record) do
+    unless Map.has_key?(record, "state"),
+      do: raise(InvalidRecord, "continued record has no state")
 
-    unused_calls = record["unused_calls"]
+    # Fields not listed here start empty in the next segment.
+    carried =
+      Map.take(
+        journal,
+        ~w(run_id store count signals signal_ids selection_generation)a
+      )
 
-    unless Key.dependency_ids?(unused_calls),
-      do: raise(InvalidRecord, "returned record has invalid unused_calls")
-
-    {%{journal | returned: {:returned, record["value"]}, unused_calls: unused_calls}, nil}
+    %__MODULE__{segment: record["segment"], input: record["state"]}
+    |> Map.merge(carried)
+    |> put_version(journal.program_version)
   end
 
-  defp fold_record(journal, _record), do: {journal, nil}
+  defp put_version(journal, nil), do: journal
+  defp put_version(journal, version), do: %{journal | program_version: version}
 
   defp remember_signal_id(journal, :error), do: journal
 
   defp remember_signal_id(journal, {:ok, id}) do
-    unless string?(id), do: raise(InvalidRecord, "signal record ID must be a UTF-8 string")
+    unless Record.string?(id), do: raise(InvalidRecord, "signal record ID must be a UTF-8 string")
     %{journal | signal_ids: MapSet.put(journal.signal_ids, id)}
   end
-
-  defp record_key!(%{"key" => key}) when is_binary(key), do: key
-
-  defp record_key!(%{"type" => type}), do: raise(InvalidRecord, "invalid #{type} record")
 
   defp reserve_call(journal, %{"key" => key} = fields) do
     journal = hold(journal, fields["exclusive"], fields["branch"])
@@ -471,45 +583,6 @@ defmodule Sturdy.Journal do
 
     %{journal | queued: %{}, suspended: suspended}
   end
-
-  defp validate_call!(call) do
-    name = call["name"]
-    timeout = call["timeout"]
-    exclusive = call["exclusive"]
-
-    for {field, valid?} <- [
-          {"name", string?(name)},
-          {"args",
-           Map.has_key?(call, "args") and Call.valid_args?(Call.kind(name), call["args"])},
-          {"branch", Branches.valid_id?(call["branch"])},
-          {"position", non_negative?(call["position"])},
-          {"deps", Key.dependency_ids?(call["deps"])},
-          {"timeout",
-           Map.has_key?(call, "timeout") and (timeout == nil or non_negative?(timeout))},
-          {"exclusive",
-           Map.has_key?(call, "exclusive") and (exclusive == nil or string?(exclusive))},
-          {"at", is_integer(call["at"])}
-        ] do
-      unless valid? do
-        raise InvalidRecord, "call record for call #{inspect(call["key"])} has invalid #{field}"
-      end
-    end
-  end
-
-  defp non_negative?(value), do: is_integer(value) and value >= 0
-  defp string?(value), do: is_binary(value) and String.valid?(value)
-
-  defp validate_data!(data, _key, _type) when is_map(data), do: data
-
-  defp validate_data!(_data, key, type),
-    do: raise(InvalidRecord, "#{type} record for call #{inspect(key)} has non-map data")
-
-  defp invalid_result!(key),
-    do:
-      raise(
-        InvalidRecord,
-        "result record for call #{inspect(key)} must have exactly one of ok or error"
-      )
 
   defp decide_by_key(journal, key, outcome, deps) do
     journal =

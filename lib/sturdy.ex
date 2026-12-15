@@ -8,12 +8,13 @@ defmodule Sturdy do
 
   Start a worker with `Sturdy.Worker.start_link/1` and use `Sturdy.Program` for
   durable calls inside the program. The host supplies a `Sturdy.Store` and
-  chooses a `Sturdy.Runtime`. Use `journal/2` to read a run, and
-  `preview_edit/1` and `commit_edit/1` to replace a waiting run's code.
+  chooses a `Sturdy.Runtime`. Use `journal/3` to read a run, and
+  `preview_edit/1` with `commit_edit/1` to replace a run's code.
   """
 
   alias Sturdy.Call
   alias Sturdy.Journal
+  alias Sturdy.Journal.Record
   alias Sturdy.Key
   alias Sturdy.Preview
   alias Sturdy.Worker
@@ -84,7 +85,8 @@ defmodule Sturdy do
   @spec put_data(Call.t(), map()) :: :ok | {:error, term()}
   def put_data(%Call{} = call, data) when is_map(data) do
     store = recorded_call!(call, "Sturdy.put_data/2")
-    append_outside(store, call.run_id, Journal.data_record(call.key, handler_json(data)))
+    record = Record.data(call.segment, call.key, handler_json(data))
+    append_outside(store, call.run_id, record)
   end
 
   def put_data(%Call{}, _data), do: raise(ArgumentError, "handler data must be a map")
@@ -119,7 +121,12 @@ defmodule Sturdy do
     store = recorded_call!(call, "Sturdy.complete/3")
     deps = deps!(opts)
     outcome = completion!(outcome, deps)
-    append_outside(store, call.run_id, Journal.result_record(call.key, outcome, deps))
+
+    append_outside(
+      store,
+      call.run_id,
+      Record.result(call.segment, call.key, outcome, deps)
+    )
   end
 
   defp recorded_call!(%Call{store: nil}, function) do
@@ -137,19 +144,34 @@ defmodule Sturdy do
   end
 
   @doc """
-  Reads the run's journal. Use it to find the program version to resume
-  with (`journal.program_version`), whether the program has returned
-  (`journal.returned`), and its calls (`Sturdy.Journal.calls/1`,
+  Reads the run's current segment. Use it to find the program version to
+  resume with (`journal.program_version`), whether the program has returned
+  (`journal.ended`), and its calls (`Sturdy.Journal.calls/1`,
   `Sturdy.Journal.pending/1`, and `Sturdy.Journal.call/2`).
+
+  Pass `segment: n` to read an earlier segment instead, as it was when it
+  ended. Its `ended` field says how the segment ended. A segment the run
+  hasn't reached returns `{:error, :unknown_segment}`.
 
   Returns `{:error, {:store, :load, reason}}` if the store read fails or
   `{:error, {:journal, message}}` for invalid journal metadata, the same
   reasons a worker reports.
   """
-  @spec journal(Store.t(), term()) ::
-          {:ok, Journal.t()} | {:error, {:store, :load, term()} | {:journal, String.t()}}
-  def journal(store, run_id) do
-    with {:ok, journal, _cursor} <- Journal.load(store, run_id), do: {:ok, journal}
+  @spec journal(Store.t(), term(), keyword()) ::
+          {:ok, Journal.t()}
+          | {:error, :unknown_segment | {:store, :load, term()} | {:journal, String.t()}}
+  def journal(store, run_id, opts \\ []) do
+    case Keyword.validate!(opts, [:segment]) do
+      [segment: segment] when is_integer(segment) and segment > 0 ->
+        with {:ok, [journal], _cursor} <- Journal.load_segments(store, run_id, segment, segment),
+             do: {:ok, journal}
+
+      [segment: segment] ->
+        raise ArgumentError, ":segment must be a positive integer, got: #{inspect(segment)}"
+
+      [] ->
+        with {:ok, journal, _cursor} <- Journal.load(store, run_id), do: {:ok, journal}
+    end
   end
 
   @doc """
@@ -192,7 +214,7 @@ defmodule Sturdy do
 
   If a record arrived after the preview, the commit returns
   `{:error, :stale_preview}`. Preview again and retry. On success, start the
-  replacement worker with the same build, input, and runtime settings you
+  replacement worker with the same build and runtime settings you
   previewed. Sturdy checks the version label against the journal at startup.
 
   Returns `{:error, :same_program_version}` if the run already selects the
@@ -207,9 +229,8 @@ defmodule Sturdy do
   """
   @spec commit_edit(Preview.t()) :: :ok | {:error, term()}
   def commit_edit(%Preview{store: store, run_id: run_id} = preview) do
-    with :ok <- Store.commit_edit(store, run_id, preview.cursor, preview.program_version) do
-      notify_workers(store, run_id)
-    end
+    with :ok <- Store.commit_edit(store, run_id, preview.cursor, preview.program_version),
+         do: notify_workers(store, run_id)
   end
 
   defp deps!(opts), do: opts |> Keyword.validate!(deps: []) |> Keyword.fetch!(:deps)

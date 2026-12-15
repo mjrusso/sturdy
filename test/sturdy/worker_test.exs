@@ -4,6 +4,7 @@ defmodule Sturdy.WorkerTest do
   alias Sturdy.JournalRecords, as: Records
   alias Sturdy.Programs
   alias Sturdy.Store.Memory
+  alias Sturdy.UnconfirmedWriteStore
 
   defmodule InvalidPreparation do
     @behaviour Sturdy.Handler
@@ -71,7 +72,7 @@ defmodule Sturdy.WorkerTest do
 
     # Use the outside-writer path to record a timeout before dispatch returns.
     def dispatch(%{args: %{"agent" => "late"}} = call, _config) do
-      timeout = Sturdy.Journal.timeout_record(call.key)
+      timeout = Sturdy.Journal.Record.timeout(call.segment, call.key)
       {:ok, nil} = Sturdy.Store.append(call.store, call.run_id, [timeout], nil)
       {:ok, "late"}
     end
@@ -104,23 +105,6 @@ defmodule Sturdy.WorkerTest do
     def append(:raise, _run, _records, _epoch), do: raise(MatchError, term: :store_failure)
   end
 
-  defmodule UnconfirmedWriteStore do
-    def claim({memory, _type, _prefix}, run, generation),
-      do: Memory.claim(memory, run, generation)
-
-    def load({memory, _type, _prefix}, run, cursor), do: Memory.load(memory, run, cursor)
-
-    def append({memory, type, prefix}, run, [%{"type" => type} | _] = records, epoch) do
-      case Memory.append(memory, run, Enum.take(records, prefix), epoch) do
-        {:ok, _epoch} -> {:error, :timeout}
-        {:error, _reason} = error -> error
-      end
-    end
-
-    def append({memory, _type, _prefix}, run, records, epoch),
-      do: Memory.append(memory, run, records, epoch)
-  end
-
   setup do
     {:ok, agent} = Memory.start_link()
     %{store: {Memory, agent}, id: "run-#{System.unique_integer([:positive])}"}
@@ -134,6 +118,7 @@ defmodule Sturdy.WorkerTest do
       append(ctx, [
         %{
           "type" => "call",
+          "segment" => 1,
           "key" => key,
           "name" => "prompt",
           "args" => args,
@@ -234,7 +219,11 @@ defmodule Sturdy.WorkerTest do
     )
 
     program = assert_receive_program()
-    append(ctx, [%{"type" => "result", "key" => key, "ok" => "durable", "deps" => []}])
+
+    append(ctx, [
+      %{"type" => "result", "segment" => 1, "key" => key, "ok" => "durable", "deps" => []}
+    ])
+
     send(program, :call)
     assert_receive {:sturdy, _, _id, {:returned, "durable"}}
   end
@@ -242,7 +231,9 @@ defmodule Sturdy.WorkerTest do
   def bad_call_option(_input), do: Sturdy.Program.call("agent", %{}, timout: 5)
   def reserved_call(_input), do: Sturdy.Program.call("sturdy.now", %{})
 
-  def branch_gate(%{test: test}) do
+  def branch_gate(%{"test" => name}) do
+    test = Sturdy.TestProcess.whereis(name)
+
     Sturdy.Program.parallel_map([:wait, :gate], fn
       :wait ->
         Sturdy.Program.next_signal("approval")
@@ -256,8 +247,8 @@ defmodule Sturdy.WorkerTest do
     end)
   end
 
-  def gated_call(%{test: test}) do
-    send(test, {:program, self()})
+  def gated_call(input) do
+    Programs.report(input)
 
     receive do
       :call ->
@@ -312,7 +303,7 @@ defmodule Sturdy.WorkerTest do
 
     for {type, records} <- [
           {"call", [Map.put(call, "data", [])]},
-          {"data", [call, %{"type" => "data", "key" => "old-call", "data" => []}]}
+          {"data", [call, %{"type" => "data", "segment" => 1, "key" => "old-call", "data" => []}]}
         ] do
       ctx = %{ctx | id: "#{ctx.id}-#{type}"}
       append(ctx, records)
@@ -325,7 +316,7 @@ defmodule Sturdy.WorkerTest do
   end
 
   test "a malformed deciding result is reported to the owner before replay", ctx do
-    append(ctx, [%{"type" => "result", "key" => "old-call"}])
+    append(ctx, [%{"type" => "result", "segment" => 1, "key" => "old-call"}])
     worker = start(ctx, :chain)
     monitor = Process.monitor(worker)
 
@@ -402,6 +393,7 @@ defmodule Sturdy.WorkerTest do
 
     call = %Sturdy.Call{
       run_id: ctx.id,
+      segment: 1,
       key: "call",
       kind: :call,
       name: "prompt",
@@ -495,7 +487,7 @@ defmodule Sturdy.WorkerTest do
                Sturdy.Store.load(ctx.store, ctx.id, nil)
 
       assert %{"name" => "sturdy.now", "at" => ^reading} = call
-      assert %{"type" => "result", "ok" => ^reading} = result
+      assert %{"type" => "result", "segment" => 1, "ok" => ^reading} = result
       assert %{"type" => "returned", "value" => ^reading} = returned
       assert Enum.take([call, result], prefix_size) == prefix
     end
@@ -653,6 +645,7 @@ defmodule Sturdy.WorkerTest do
             [
               %{
                 "type" => "call",
+                "segment" => 1,
                 "key" => key,
                 "name" => name,
                 "args" => %{},
@@ -663,7 +656,7 @@ defmodule Sturdy.WorkerTest do
                 "timeout" => nil,
                 "at" => 0
               },
-              %{"type" => "result", "key" => key, "ok" => value, "deps" => ids}
+              %{"type" => "result", "segment" => 1, "key" => key, "ok" => value, "deps" => ids}
             ]
           end
         )
@@ -774,6 +767,7 @@ defmodule Sturdy.WorkerTest do
       append(ctx, [
         %{
           "type" => "call",
+          "segment" => 1,
           "key" => wait,
           "name" => "sturdy.next_signal",
           "args" => %{"topic" => "approval"},
@@ -785,7 +779,7 @@ defmodule Sturdy.WorkerTest do
           "exclusive" => nil
         },
         %{"type" => "signal", "topic" => "approval", "value" => "won"},
-        %{"type" => "timeout", "key" => wait}
+        %{"type" => "timeout", "segment" => 1, "key" => wait}
       ])
 
       start(ctx, :wait, %{timeout: 50})
@@ -799,6 +793,7 @@ defmodule Sturdy.WorkerTest do
       append(ctx, [
         %{
           "type" => "call",
+          "segment" => 1,
           "key" => wait,
           "name" => "sturdy.next_signal",
           "args" => %{"topic" => "approval"},
@@ -809,13 +804,34 @@ defmodule Sturdy.WorkerTest do
           "timeout" => 50,
           "exclusive" => nil
         },
-        %{"type" => "timeout", "key" => wait},
+        %{"type" => "timeout", "segment" => 1, "key" => wait},
         %{"type" => "signal", "topic" => "approval", "value" => "kept"}
       ])
 
       start(ctx, :wait, %{timeout: 50})
       assert_receive {:sturdy, _, _id, {:returned, ["timeout", "kept"]}}
     end
+  end
+
+  describe "the input" do
+    test "outside the journal payload format raises before a run or preview starts", ctx do
+      options = resume_options(ctx, {__MODULE__, :input_back}) ++ [input: %{"to" => self()}]
+
+      assert_raise ArgumentError, ~r/invalid :input/, fn -> Sturdy.Worker.start_link(options) end
+      assert_raise ArgumentError, ~r/invalid :input/, fn -> Sturdy.preview_edit(options) end
+    end
+  end
+
+  def input_back(input), do: Map.delete(input, "test")
+
+  defp resume_options(ctx, entry) do
+    [
+      run_id: ctx.id,
+      store: ctx.store,
+      entry: entry,
+      program_version: "v1",
+      handler: {Sturdy.TestHandler, self()}
+    ]
   end
 
   describe "when the program returns" do
@@ -854,6 +870,7 @@ defmodule Sturdy.WorkerTest do
       append(ctx, [
         %{
           "type" => "call",
+          "segment" => 1,
           "key" => wait,
           "name" => "sturdy.next_signal",
           "args" => %{"topic" => "approval"},
@@ -870,7 +887,7 @@ defmodule Sturdy.WorkerTest do
       :ok = Sturdy.Store.commit_edit(ctx.store, ctx.id, cursor, "v2")
 
       append(ctx, [
-        %{"type" => "wait_resumed", "key" => wait},
+        %{"type" => "wait_resumed", "segment" => 1, "key" => wait},
         %{"type" => "signal", "topic" => "approval", "value" => "once"}
       ])
 
@@ -884,6 +901,7 @@ defmodule Sturdy.WorkerTest do
       append(ctx, [
         %{
           "type" => "call",
+          "segment" => 1,
           "key" => wait,
           "name" => "sturdy.next_signal",
           "args" => %{"topic" => "approval"},
@@ -990,8 +1008,8 @@ defmodule Sturdy.WorkerTest do
     end
   end
 
-  def one_call(%{agent: agent} = input) do
-    opts = [timeout: Map.get(input, :timeout, :infinity)]
+  def one_call(%{"agent" => agent} = input) do
+    opts = [timeout: Programs.timeout(Map.put_new(input, "timeout", "infinity"))]
 
     case Sturdy.Program.call("prompt", %{"agent" => agent}, opts) do
       {:ok, value} -> value
@@ -1035,7 +1053,7 @@ defmodule Sturdy.WorkerTest do
           run_id: "#{ctx.id}-preview",
           store: ctx.store,
           entry: {Programs, :chain},
-          input: %{test: self()},
+          input: %{test: Sturdy.TestProcess.name()},
           program_version: "v1"
         )
 
@@ -1139,7 +1157,7 @@ defmodule Sturdy.WorkerTest do
         run_id: run_id,
         store: ctx.store,
         entry: {Programs, :wait},
-        input: %{test: self(), timeout: :infinity},
+        input: %{test: Sturdy.TestProcess.name(), timeout: "infinity"},
         program_version: "v1",
         owner: self()
       ]
@@ -1311,7 +1329,7 @@ defmodule Sturdy.WorkerTest do
           owner: self(),
           entry: {Programs, program},
           program_version: "v1",
-          input: Map.put(input, :test, self())
+          input: Map.put(input, :test, Sturdy.TestProcess.name())
         ],
         extra
       )
@@ -1334,7 +1352,7 @@ defmodule Sturdy.WorkerTest do
 
   defp ask_keys(ctx) do
     {:ok, records, _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
-    for %{"type" => "call", "name" => "ask"} = call <- records, do: call["key"]
+    for %{"type" => "call", "segment" => 1, "name" => "ask"} = call <- records, do: call["key"]
   end
 
   defp type_recorded?(ctx, type) do
