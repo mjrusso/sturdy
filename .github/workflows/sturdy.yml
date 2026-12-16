@@ -31,7 +31,7 @@ jobs:
       - run: nix develop -c just bootstrap deps precommit
       - if: github.event_name != 'pull_request'
         run: nix develop -c just credo
-      - run: nix develop -c just docs package
+      - run: nix develop -c just docs test-package
       - name: Run the README quickstart
         run: |
           awk '/^## /{q=($0=="## Quickstart")} q&&/^```elixir/{f=1;next} /^```/{f=0} f' \

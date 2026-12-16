@@ -53,3 +53,22 @@ bootstrap:
 
 deps:
     mix deps.get
+
+test-package:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    mix hex.build --output "$tmp/sturdy.tar"
+    cd "$tmp"
+    mkdir sturdy
+    tar -xOf sturdy.tar contents.tar.gz | tar -xz -C sturdy
+    test -s sturdy/LICENSE
+    elixir -e '
+      Mix.install([{:sturdy, path: Path.expand("sturdy")}])
+      false = Code.ensure_loaded?(Kettlecorn)
+      true = File.regular?(Application.app_dir(:sturdy, "priv/guest/runtime.ex"))
+      Code.require_file("sturdy/test/support/store_contract.ex")
+      {:ok, pid} = Sturdy.Store.Memory.start_link()
+      Sturdy.StoreContract.check({Sturdy.Store.Memory, pid}, "smoke")
+    '
