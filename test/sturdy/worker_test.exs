@@ -819,8 +819,11 @@ defmodule Sturdy.WorkerTest do
       assert_receive_program()
       kill(worker)
 
-      assert {:ok, %{input: %{"round" => 1, "test" => _test}}} =
-               Sturdy.journal(ctx.store, ctx.id)
+      assert {:ok, [%{"type" => "start", "format" => 1, "input" => input}], _cursor} =
+               Sturdy.Store.load(ctx.store, ctx.id, nil)
+
+      assert %{"round" => 1, "test" => _test} = input
+      assert {:ok, %{input: ^input}} = Sturdy.journal(ctx.store, ctx.id)
 
       {:ok, _worker} = Sturdy.Worker.start_link(resume_options(ctx, {__MODULE__, :input_back}))
       assert_receive {:sturdy, _, _id, {:returned, %{"round" => 1}}}

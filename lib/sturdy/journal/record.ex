@@ -38,8 +38,16 @@ defmodule Sturdy.Journal.Record do
 
   def edit(version), do: %{"type" => "edit", "program_version" => version}
 
+  @format 1
   def start(version, input),
-    do: %{"type" => "start", "program_version" => version, "input" => input}
+    do: %{"type" => "start", "format" => @format, "program_version" => version, "input" => input}
+
+  def validate_format!(%{"format" => @format}), do: :ok
+
+  def validate_format!(%{"format" => other}),
+    do: raise(InvalidRecord, "unsupported journal format #{inspect(other)}")
+
+  def validate_format!(_record), do: raise(InvalidRecord, "start record has no format")
 
   def next_version(segment, generation, version, id, replaces) do
     %{
@@ -52,7 +60,7 @@ defmodule Sturdy.Journal.Record do
     }
   end
 
-  def valid_program_version?(version), do: string?(version) and version != ""
+  def valid_program_version?(version), do: nonempty_string?(version)
 
   # For a version a host passes in, checked before it's written.
   def check_program_version!(version) do
@@ -69,8 +77,12 @@ defmodule Sturdy.Journal.Record do
   def validate_next_version!(record) do
     segment!(record)
 
-    unless valid_program_version?(record["program_version"]) and is_binary(record["id"]),
-      do: raise(InvalidRecord, "invalid next_version record")
+    unless valid_program_version?(record["program_version"]) and
+             non_negative?(record["generation"]) and nonempty_string?(record["id"]) and
+             Map.has_key?(record, "replaces") and
+             (is_nil(record["replaces"]) or nonempty_string?(record["replaces"])) do
+      raise InvalidRecord, "invalid next_version record"
+    end
   end
 
   def key!(%{"key" => key}) when is_binary(key), do: key
@@ -111,6 +123,8 @@ defmodule Sturdy.Journal.Record do
   end
 
   def string?(value), do: is_binary(value) and String.valid?(value)
+
+  defp nonempty_string?(value), do: string?(value) and value != ""
 
   defp non_negative?(value), do: is_integer(value) and value >= 0
 end

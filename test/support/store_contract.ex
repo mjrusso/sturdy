@@ -40,7 +40,7 @@ defmodule Sturdy.StoreContract do
 
     # A start record and a segment boundary advance the program selection
     # generation, and a selection for the next segment doesn't.
-    start_record = %{"type" => "start", "program_version" => "v1", "input" => nil}
+    start_record = %{"type" => "start", "format" => 1, "program_version" => "v1", "input" => nil}
     continued = %{"type" => "continued", "segment" => 2, "state" => nil}
     assert {:ok, epoch} = adapter.append(config, run, [start_record], last_epoch)
     assert {:ok, _epoch} = adapter.append(config, run, [continued], epoch)

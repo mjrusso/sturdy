@@ -1,3 +1,4 @@
+{"format":1,"input":"retries","program_version":"v1","type":"start"}
 {"args":{"agent":"coder","message":"Implement: retries"},"at":1700000000000,"branch":[],"data":{"command_id":"command:coder","turn_id":"turn:coder"},"deps":[],"exclusive":"agent:coder","key":"1.LhZbTD2uxv0_fQql_b7glx9S6g2x6TxGgopy-bx5hwg","name":"prompt","position":0,"segment":1,"timeout":null,"type":"call"}
 {"data":{"agent_id":"agent:coder","execution_id":"review:1","workspace_id":"review"},"key":"1.LhZbTD2uxv0_fQql_b7glx9S6g2x6TxGgopy-bx5hwg","segment":1,"type":"data"}
 {"deps":["turn:coder"],"key":"1.LhZbTD2uxv0_fQql_b7glx9S6g2x6TxGgopy-bx5hwg","ok":{"reply":"echo: Implement: retries"},"segment":1,"type":"result"}

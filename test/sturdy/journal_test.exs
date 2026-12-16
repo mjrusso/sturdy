@@ -40,7 +40,7 @@ defmodule Sturdy.JournalTest do
   end
 
   test "the first start record sets the input, and the version if none was set" do
-    start = &%{"type" => "start", "program_version" => &1, "input" => &2}
+    start = &%{"type" => "start", "format" => 1, "program_version" => &1, "input" => &2}
 
     journal = Journal.fold(Journal.new(), [start.("v1", %{"n" => 1}), start.("v2", %{"n" => 2})])
     assert {journal.program_version, journal.input} == {"v1", %{"n" => 1}}
@@ -52,12 +52,34 @@ defmodule Sturdy.JournalTest do
     assert {journal.program_version, journal.input} == {"v0", %{"n" => 1}}
   end
 
+  test "a missing or unsupported start format stops replay" do
+    start = %{"type" => "start", "program_version" => "v1", "input" => nil}
+    assert {:error, "start record has no format"} = Journal.try_fold(Journal.new(), [start])
+
+    assert {:error, "unsupported journal format 2"} =
+             Journal.try_fold(Journal.new(), [Map.put(start, "format", 2)])
+  end
+
+  test "malformed selections are errors even when the request is stale" do
+    record = Journal.Record.next_version(1, 1, "v2", "id", nil)
+
+    for invalid <- [
+          Map.delete(record, "replaces"),
+          %{record | "replaces" => 1},
+          %{record | "generation" => 1.0},
+          %{record | "generation" => -1},
+          %{record | "id" => ""}
+        ] do
+      assert {:error, "invalid next_version record"} = Journal.try_fold(Journal.new(), [invalid])
+    end
+  end
+
   test "the fold counts the program selection generation by the store's rule" do
     continued = %{"type" => "continued", "segment" => 2, "state" => nil}
     edit = %{"type" => "edit", "program_version" => "v2"}
 
     records = [
-      %{"type" => "start", "program_version" => "v1", "input" => nil},
+      %{"type" => "start", "format" => 1, "program_version" => "v1", "input" => nil},
       edit,
       continued,
       continued,

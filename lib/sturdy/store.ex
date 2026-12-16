@@ -38,7 +38,7 @@ defmodule Sturdy.Store do
   alias Sturdy.Journal.Record
 
   @type t :: {module(), term()}
-  @type journal_record :: %{required(String.t()) => term()}
+  @type journal_record :: %{required(String.t()) => Sturdy.Runtime.json_value()}
   @type epoch :: term()
 
   @doc """

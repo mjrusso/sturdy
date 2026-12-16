@@ -32,6 +32,14 @@ defmodule Sturdy.Journal do
   the current version. Calls, outcomes, waits, and reservations don't
   carry over.
 
+  ## Journal format
+
+  The first worker writes `"format" => 1` in the `start` record.
+  This version identifies the record layout and replay rules. It is
+  independent of the program version and the call key version. Signals
+  and edits can precede `start`. Preserve record order when exporting a run.
+  Reading a `start` with a missing or unsupported format returns a journal error.
+
   ## Record types
 
     * `call`, before a call is made: `key`, `name`, `args`, `branch`,
@@ -53,30 +61,29 @@ defmodule Sturdy.Journal do
     * `returned`: `value`, the program's return value as JSON, and
       `unused_calls`, the keys of stored calls its final attempt didn't
       reach.
-    * `start`: `program_version` and `input`, written by the first worker
+    * `start`: `format`, `program_version`, and `input`, written by the first worker
       to claim the run. The first `start` record sets the input, and sets
       the version if no `edit` record set one first.
     * `edit`: selects a replacement `program_version` and cancels a
       pending `next_version` selection.
     * `wait_resumed`: `key`, appended when edited code reaches a wait the
       edit suspended.
-    * `continued`: `segment`, the number of the segment it starts, and
-      `state`, that segment's input. The fold ignores one whose `segment`
-      doesn't follow the current segment's, apart from the generation
-      below.
-    * `next_version`, appended from outside the run: `segment`,
-      `generation`, `program_version`, `id`, and `replaces`. Selects the
-      version the next segment starts with. The fold ignores it unless
-      `segment` is the current segment, `generation` is the generation
-      below, `replaces` is the `id` of the current
-      selection, or `null` if there is none, and `program_version` differs
-      from the version the next segment would start with. Only the first
-      record with a given `id` counts.
+    * `continued`: `segment` names the next segment and `state` supplies
+      its input. Only a segment number exactly one greater than the
+      current number starts a new segment.
+    * `next_version`: requests a `program_version` for the next segment.
+      The request's `segment` and `generation` must match the current
+      segment and selection generation. The `generation` is a non-negative
+      integer. Each request has a nonempty UTF-8 string `id`. Its required
+      `replaces` field must match the pending selection's `id`, or be
+      `null` if none is pending.
+      A request for the version already selected for the next segment
+      has no effect. Retries with the same `id` keep the first decision.
 
   Every `start`, `edit`, and `continued` record before the first
   `returned` advances the run's
   [program selection generation](Sturdy.Store.html#module-program-selection-generation),
-  including one the fold otherwise ignores.
+  even when the record leaves the selected version and input unchanged.
 
   Unrecognized records leave the journal state unchanged except for `count`.
   The first `returned` record fixes the outcome and the set of untaken
@@ -491,6 +498,7 @@ defmodule Sturdy.Journal do
   end
 
   defp fold_type(journal, %{"type" => "start"} = record) do
+    Record.validate_format!(record)
     unless Map.has_key?(record, "input"), do: raise(InvalidRecord, "start record has no input")
 
     version = record["program_version"]

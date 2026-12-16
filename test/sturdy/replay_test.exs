@@ -36,7 +36,7 @@ defmodule Sturdy.ReplayTest do
   test "a saved journal shows which calls a proposed edit reuses or starts", ctx do
     {:ok, nil} = Store.append(ctx.store, "review", ctx.records, nil)
 
-    assert {:ok, %{segments: [unchanged]}} = preview(ctx.store, "Review: ", "infinity")
+    assert {:ok, %{segments: [unchanged]}} = preview(ctx.store, :review)
 
     assert Enum.map(unchanged.reused, & &1.args["agent"]) ==
              ["coder", "first_reviewer", "second_reviewer"]
@@ -48,7 +48,7 @@ defmodule Sturdy.ReplayTest do
 
     assert unchanged.outcome == {:waiting, [wait]}
 
-    assert {:ok, %{segments: [edited]}} = preview(ctx.store, "Review strictly: ", "infinity")
+    assert {:ok, %{segments: [edited]}} = preview(ctx.store, :strict_review)
     assert [%{args: %{"agent" => "coder"}}] = edited.reused
     assert edited.outcome == {:waiting, edited.new_calls}
 
@@ -68,7 +68,7 @@ defmodule Sturdy.ReplayTest do
 
     {:ok, nil} = Store.append(ctx.store, "review", records, nil)
 
-    assert {:error, {:journal, message}} = preview(ctx.store, "Review: ", "infinity")
+    assert {:error, {:journal, message}} = preview(ctx.store, :review)
     assert message =~ "invalid branch"
 
     {:ok, _worker} =
@@ -77,8 +77,7 @@ defmodule Sturdy.ReplayTest do
         store: ctx.store,
         run_id: "review",
         runtime: {Local, []},
-        entry: {__MODULE__, :review},
-        input: %{"prefix" => "Review: ", "timeout" => "infinity"}
+        entry: {__MODULE__, :review}
       )
 
     assert_receive {:sturdy, _, "review", {:failed, {:journal, ^message}}}
@@ -97,7 +96,7 @@ defmodule Sturdy.ReplayTest do
     {:ok, nil} = Store.append(ctx.store, "review", records, nil)
 
     assert {:ok, %{segments: [%{outcome: {:waiting, [_]}, reused: reused, new_calls: []}]}} =
-             preview(ctx.store, "Review: ", "infinity")
+             preview(ctx.store, :review)
 
     assert Enum.any?(
              reused,
@@ -112,8 +111,7 @@ defmodule Sturdy.ReplayTest do
         store: ctx.store,
         run_id: "review",
         runtime: {Local, []},
-        entry: {__MODULE__, :review},
-        input: %{"prefix" => "Review: ", "timeout" => "infinity"}
+        entry: {__MODULE__, :review}
       )
 
     assert_receive {:sturdy, _, "review", {:returned, "approved"}}
@@ -136,8 +134,7 @@ defmodule Sturdy.ReplayTest do
         run_id: "review",
         runtime: {Local, []},
         entry: {__MODULE__, :review},
-        program_version: "v2",
-        input: %{"prefix" => "Review: ", "timeout" => "infinity"}
+        program_version: "v2"
       )
 
     assert_receive {:sturdy, _, "review", {:returned, "timeout"}}
@@ -155,15 +152,17 @@ defmodule Sturdy.ReplayTest do
     assert Sturdy.Call.deadline(Journal.call(journal, wait["key"])) == 300_000
   end
 
-  def review(%{"prefix" => review_prefix} = input) do
-    timeout = Sturdy.Programs.timeout(input)
-    work = prompt("coder", "Implement: retries")
+  def review(task), do: review(task, "Review: ")
+  def strict_review(task), do: review(task, "Review strictly: ")
+
+  defp review(task, review_prefix) do
+    work = prompt("coder", "Implement: " <> task)
 
     Sturdy.Program.parallel_map(["first_reviewer", "second_reviewer"], fn agent ->
       prompt(agent, review_prefix <> work)
     end)
 
-    Sturdy.Program.next_signal("approval", timeout: timeout)
+    Sturdy.Program.next_signal("approval")
   end
 
   defp prompt(agent, message) do
@@ -172,14 +171,13 @@ defmodule Sturdy.ReplayTest do
     reply
   end
 
-  defp preview(store, review_prefix, timeout) do
+  defp preview(store, entry) do
     Sturdy.preview(
       program_version: "v2",
       store: store,
       run_id: "review",
       runtime: {Local, []},
-      entry: {__MODULE__, :review},
-      input: %{"prefix" => review_prefix, "timeout" => timeout}
+      entry: {__MODULE__, entry}
     )
   end
 end
