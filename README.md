@@ -701,6 +701,17 @@ Hex archive locally. `just test-package` builds a fresh archive and tests it
 as a dependency without Kettlecorn. See the
 [release steps](https://github.com/mjrusso/sturdy/blob/main/RELEASING.md).
 
+### Replay benchmarks
+
+Run `just bench` to measure worker recovery and previews with the in-memory
+store. Each run stops at a signal wait after a series of completed calls.
+Recovery includes starting a worker, replaying to the wait, and stopping
+the worker. The previews cover the current segment or the whole run.
+
+The last three cases split 1,000 calls across 1, 10, and 100 segments.
+The worker reads the full journal but replays only the last segment.
+Each time is the median of 11 runs after one warm-up. Setup time is excluded.
+
 ## License
 
 Sturdy is licensed under the [Apache License 2.0](LICENSE).

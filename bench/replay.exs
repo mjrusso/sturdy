@@ -1,0 +1,73 @@
+defmodule ReplayBench do
+  alias Sturdy.Program
+  alias Sturdy.Store.Memory
+
+  @behaviour Sturdy.Handler
+  @impl true
+  def dispatch(_call, _config), do: {:ok, 1}
+
+  def run(%{"segments" => left, "calls" => calls} = input) do
+    Enum.each(1..calls, fn i -> {:ok, 1} = Program.call("work", %{"i" => i}) end)
+
+    if left > 1 do
+      Program.continue_as_new(%{input | "segments" => left - 1})
+    else
+      Program.next_signal("finish")
+    end
+  end
+
+  def measure(segments, calls) do
+    {:ok, store} = Memory.start_link()
+
+    opts = [
+      store: {Memory, store},
+      run_id: "bench",
+      entry: {__MODULE__, :run},
+      program_version: "v1"
+    ]
+
+    input = %{"segments" => segments, "calls" => calls}
+    stop_at_wait(opts ++ [input: input, handler: {__MODULE__, nil}])
+
+    recovery = median(fn -> stop_at_wait(opts) end)
+    current = median(fn -> preview(opts, [], 1) end)
+    full = median(fn -> preview(opts, [from: 1], segments) end)
+    Agent.stop(store)
+    :io.format("~8B ~14B ~10B ~16B ~12B~n", [segments, calls, recovery, current, full])
+  end
+
+  defp stop_at_wait(opts) do
+    {:ok, pid} = Sturdy.Worker.start_link(opts)
+    await_wait(pid)
+    GenServer.stop(pid)
+  end
+
+  defp await_wait(pid) do
+    receive do
+      {:sturdy, ^pid, _, {:continued, _, _}} -> await_wait(pid)
+      {:sturdy, ^pid, _, {:waiting, [%{name: "sturdy.next_signal"}]}} -> :ok
+      {:sturdy, ^pid, _, event} -> raise inspect(event)
+    after
+      30_000 -> raise "worker did not reach the signal wait"
+    end
+  end
+
+  defp preview(opts, range, count) do
+    {:ok, %{segments: reports, diverges_at: nil, unknown_at: nil}} = Sturdy.preview(opts, range)
+    ^count = length(reports)
+    {:waiting, [_]} = List.last(reports).outcome
+  end
+
+  defp median(fun) do
+    fun.()
+    samples = for _ <- 1..11, do: elem(:timer.tc(fun), 0)
+    Enum.at(Enum.sort(samples), 5)
+  end
+end
+
+IO.puts("Median of 11 samples in microseconds (Memory store)")
+IO.puts("segments  calls/segment   recovery  preview current  preview all")
+
+for {segments, calls} <- [{1, 10}, {1, 100}, {1, 1000}, {10, 100}, {100, 10}] do
+  ReplayBench.measure(segments, calls)
+end

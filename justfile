@@ -72,3 +72,6 @@ test-package:
       {:ok, pid} = Sturdy.Store.Memory.start_link()
       Sturdy.StoreContract.check({Sturdy.Store.Memory, pid}, "smoke")
     '
+
+bench:
+    mix run bench/replay.exs
