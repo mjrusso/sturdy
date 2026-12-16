@@ -638,6 +638,14 @@ defmodule Sturdy.PreviewTest do
     assert diagnostic =~ "stop failed"
   end
 
+  test "a preview can finish with a timeout longer than one receive interval", ctx do
+    opts = [store: ctx.store, run_id: ctx.id, entry: {__MODULE__, :clock}, program_version: "v2"]
+
+    assert {:ok, %{segments: [segment]}} = Sturdy.preview(opts, timeout: 5_000_000_000)
+    assert {:waiting, [%{kind: :now}]} = segment.outcome
+    assert {:ok, ^segment} = Sturdy.preview_segment(opts, 1, timeout: 5_000_000_000)
+  end
+
   test "an invalid preview timeout raises an argument error", ctx do
     assert_raise ArgumentError, ~r/:timeout must be a non-negative integer or :infinity/, fn ->
       preview(ctx, :chain, -1)

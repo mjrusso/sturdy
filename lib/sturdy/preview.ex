@@ -272,14 +272,16 @@ defmodule Sturdy.Preview do
   defp deadline(timeout) when is_integer(timeout) and timeout >= 0,
     do: System.monotonic_time(:millisecond) + timeout
 
-  defp remaining(:infinity), do: :infinity
-  defp remaining(deadline), do: deadline - System.monotonic_time(:millisecond)
+  @max_receive_timeout 0xFFFFFFFF
+
+  defp loop(%{deadline: :infinity} = state), do: receive_event(state, :infinity)
 
   defp loop(state) do
-    case remaining(state.deadline) do
-      milliseconds when is_integer(milliseconds) and milliseconds <= 0 -> {:error, :timeout}
-      timeout -> receive_event(state, timeout)
-    end
+    remaining = state.deadline - System.monotonic_time(:millisecond)
+
+    if remaining <= 0,
+      do: {:error, :timeout},
+      else: receive_event(state, min(remaining, @max_receive_timeout))
   end
 
   defp receive_event(state, timeout) do
@@ -310,7 +312,7 @@ defmodule Sturdy.Preview do
       {:DOWN, monitor, :process, _pid, _reason} when monitor == state.caller_monitor ->
         exit(:normal)
     after
-      timeout -> {:error, :timeout}
+      timeout -> loop(state)
     end
   end
 
