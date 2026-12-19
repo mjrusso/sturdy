@@ -3,9 +3,9 @@ defmodule Sturdy.Worker do
   Runs one program through a runtime adapter and resolves calls against its
   journal.
 
-  The worker claims the run once when it starts. A later claim or edit
-  commit fences its writes (see `Sturdy.Store`). Each attempt starts at the
-  top with the current journal.
+  The worker claims an unfinished run once at startup. A later claim or
+  edit commit fences its writes (see `Sturdy.Store`). Each attempt starts
+  at the top with the current journal.
 
   The worker records each new call before dispatch. On replay it returns
   the recorded outcome for a matching call. If an external call is still
@@ -63,8 +63,8 @@ defmodule Sturdy.Worker do
       stops. Start a worker with that version to run the segment.
     * `{:returned, value}`: the program returned `value`, now or in an
       earlier attempt. The worker stops.
-    * `{:failed, reason}`: the worker encountered a failure and stops. See
-      [When the program ends](#module-when-the-program-ends).
+    * `{:failed, reason}`: the worker stops. Check `reason` before restarting
+      it. See [Why a worker stops](#module-why-a-worker-stops).
     * `:fenced`: a later claim or edit commit took over the run. The worker
       stops.
 
@@ -96,38 +96,38 @@ defmodule Sturdy.Worker do
   continues. A worker can be stopped at any point, and a later worker
   resumes the run from the journal.
 
-  ## When the program ends
+  ## Why a worker stops
 
-  A return appends a `returned` record for later workers to report. Programs
-  must return a [journal payload](Sturdy.Program.html#module-journal-payloads).
-  The `{:returned, value}` event carries the normalized value from the journal.
+  When the program returns, the worker saves the value in a `returned`
+  record. The value must be a [journal payload](Sturdy.Program.html#module-journal-payloads).
+  The worker and any later workers report the normalized value in
+  `{:returned, value}`.
 
-  If the program raises, the worker reports `{:failed, {:raised, message}}`
-  and stops. A crash restarts the program. If that attempt crashes without any
-  new journal records, the worker reports `{:failed, {:crashed, reason}}`
-  and stops. Runtime startup failures report `{:failed, {:start, reason}}`
-  and stop the worker.
+  A worker reports `:fenced` if it loses a claim, detects a change to the
+  program selection, or has a write rejected as fenced. If it reads
+  another worker's saved return first, it reports `{:returned, value}`.
 
-  A fenced claim reports `:fenced` and stops the worker normally. Other
-  claim errors report `{:failed, {:claim, reason}}`. If edits keep
-  committing while the worker claims the run, a conditional claim retries
-  up to three times before reporting `{:failed, {:claim, :contention}}`.
-  For an unfinished run, a version mismatch reports
-  `{:failed, {:program_version_mismatch, supplied, selected}}`. In the
-  first segment, a different input reports
-  `{:failed, {:input_mismatch, supplied, recorded}}`. The worker checks
-  both before claiming the run so a mismatch leaves the current claim intact.
-  Journal read and write failures report
-  `{:failed, {:store, operation, reason}}`.
-  Invalid journal metadata reports `{:failed, {:journal, message}}`.
-  Handler callback failures report `{:failed, {:handler, callback, message}}`.
-  A call made by a run started without `:handler` reports
-  `{:failed, {:no_handler, name}}`.
-  Runtime reply failures report `{:failed, {:runtime, :reply, message}}`.
-  If the runtime fails to stop at `continue_as_new/1`, the worker reports
-  `{:failed, {:runtime, :stop, message}}` and leaves the segment unfinished.
+  On failure, the worker sends `{:failed, reason}`. It exits normally
+  after reporting a failure or `:fenced`.
 
-  After reporting a failure to its owner, the worker exits normally.
+  | Reason | What happened |
+  | --- | --- |
+  | `{:raised, message}` | The program raised an exception. |
+  | `{:crashed, reason}` | The worker restarted the program after a crash, and it crashed again without adding any journal records. |
+  | `{:start, reason}` | The runtime failed to start the program. |
+  | `{:claim, :stale_selection}` | The input or version selection kept changing while the worker tried to claim the run. It gave up after three retries. |
+  | `{:claim, reason}` | The worker couldn't claim the run. |
+  | `{:program_version_mismatch, supplied, selected}` | The supplied version differs from the version selected for the unfinished run. |
+  | `{:input_mismatch, supplied, recorded}` | The supplied input differs from the input recorded for the unfinished first segment. |
+  | `{:store, operation, reason}` | The worker couldn't read or write the journal. |
+  | `{:journal, message}` | The journal contains invalid metadata. |
+  | `{:handler, callback, message}` | The handler failed during `prepare/2` or `dispatch/2`. |
+  | `{:no_handler, name}` | The worker needed to dispatch an external call but had no handler. |
+  | `{:runtime, :reply, message}` | The runtime couldn't deliver a reply to the program. |
+  | `{:runtime, :stop, message}` | The runtime failed to stop at `continue_as_new/1`. The segment remains unfinished. |
+
+  The worker checks the version and input before claiming the run, so a
+  mismatch leaves the current claim intact.
   """
 
   use GenServer, restart: :temporary
@@ -170,7 +170,7 @@ defmodule Sturdy.Worker do
           | {:failed, failure()}
           | :fenced
 
-  @typedoc "Why the worker stopped. See [When the program ends](#module-when-the-program-ends)."
+  @typedoc "The reason in a `{:failed, reason}` event. See [Why a worker stops](#module-why-a-worker-stops)."
   @type failure ::
           {:raised, String.t()}
           | {:crashed, term()}
@@ -223,9 +223,10 @@ defmodule Sturdy.Worker do
   `ArgumentError` for missing, unknown, or malformed options. Each adapter
   validates its own configuration.
 
-  A successful start returns `{:ok, pid}`. The worker loads the journal and
-  claims the run asynchronously. The owner receives read and claim failures
-  as `{:failed, reason}` events, or `:fenced` if the worker loses the claim.
+  A successful start returns `{:ok, pid}`. The worker loads the journal
+  asynchronously. If the run has returned, it reports the saved value
+  without claiming the run. The owner receives read and claim failures as
+  `{:failed, reason}` events, or `:fenced` if the worker loses the claim.
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(options) do
@@ -272,12 +273,10 @@ defmodule Sturdy.Worker do
   @impl true
   def handle_continue(:start, state) do
     result =
-      with {:ok, state, _decided} <- load_snapshot(state),
-           :ok <- check_input(state),
-           {:ok, state} <- claim(state, @claim_retries),
+      with {:ok, state} <- claim(state, @claim_retries),
            {:ok, state} <- refresh(state),
            {:ok, state} <- record_start(state) do
-        start_attempt(state)
+        start_attempt(Map.delete(state, :input))
       end
 
     finish(result)
@@ -353,9 +352,7 @@ defmodule Sturdy.Worker do
   ## Attempts
 
   defp start_attempt(state) do
-    input = Journal.program_input(state.journal, state.input)
-
-    case Callback.start_runtime(state.runtime, state.entry, input) do
+    case Callback.start_runtime(state.runtime, state.entry, state.journal.input) do
       {:ok, handle} ->
         attempt = %Attempt{
           handle: handle,
@@ -635,14 +632,9 @@ defmodule Sturdy.Worker do
   end
 
   defp refresh(state) do
-    with {:ok, state, decided} <- load_snapshot(state),
-         do: apply_journal(state, decided)
-  end
-
-  defp load_snapshot(state) do
     with {:ok, journal, cursor, decided} <- load_journal(state),
-         :ok <- check_selection(state, journal) do
-      {:ok, %{state | journal: journal, cursor: cursor}, decided}
+         :ok <- check_generation(state, journal) do
+      apply_journal(%{state | journal: journal, cursor: cursor}, decided)
     end
   end
 
@@ -659,10 +651,6 @@ defmodule Sturdy.Worker do
     end
   end
 
-  defp check_selection(state, journal) do
-    with :ok <- check_generation(state, journal), do: check_version(state, journal)
-  end
-
   # While the worker holds the claim, only its own `start` and `continued`
   # records may change the generation, and `state.generation` counts them.
   # Any other change to the version or input also changes the generation,
@@ -671,22 +659,6 @@ defmodule Sturdy.Worker do
 
   defp check_generation(state, %{selection_generation: generation}) do
     if generation == state.generation, do: :ok, else: {:stop, :fenced, state}
-  end
-
-  # A returned run runs no code, so any version can read its return value.
-  defp check_version(_state, %{ended: {:returned, _value}}), do: :ok
-
-  defp check_version(%{epoch: nil} = state, %{program_version: version})
-       when version != nil and version != state.program_version,
-       do: fail(state, {:program_version_mismatch, state.program_version, version})
-
-  defp check_version(_state, _journal), do: :ok
-
-  # Checked before each claim, so a mismatched worker doesn't fence the
-  # run's worker.
-  defp check_input(state) do
-    with {:error, mismatch} <- Journal.check_input(state.journal, state.input),
-         do: fail(state, mismatch)
   end
 
   defp record_start(%{journal: %{input: :unrecorded}} = state) do
@@ -703,6 +675,19 @@ defmodule Sturdy.Worker do
 
   defp apply_journal(%{journal: %{ended: {:returned, value}}} = state, _decided),
     do: {:stop, {:returned, value}, state}
+
+  # Check the version and input before each claim so a mismatched worker
+  # cannot fence the current owner.
+  defp apply_journal(%{epoch: nil, journal: %{program_version: version}} = state, _decided)
+       when version != nil and version != state.program_version,
+       do: fail(state, {:program_version_mismatch, state.program_version, version})
+
+  defp apply_journal(%{epoch: nil} = state, _decided) do
+    case Journal.check_input(state.journal, state.input) do
+      :ok -> {:ok, state}
+      {:error, mismatch} -> fail(state, mismatch)
+    end
+  end
 
   defp apply_journal(state, decided) do
     Enum.reduce_while(decided, {:ok, state}, fn key, {:ok, state} ->
@@ -744,17 +729,11 @@ defmodule Sturdy.Worker do
   end
 
   defp claim(state, retries_left) do
-    case Store.claim(state.store, state.id, state.journal.selection_generation) do
-      :stale_selection when retries_left > 0 ->
-        with {:ok, state, _decided} <- load_snapshot(state),
-             :ok <- check_input(state),
-             do: claim(state, retries_left - 1)
-
-      :stale_selection ->
-        claim_result(state, {:error, :contention})
-
-      result ->
-        claim_result(state, result)
+    with {:ok, state} <- refresh(state) do
+      case Store.claim(state.store, state.id, state.journal.selection_generation) do
+        {:error, :stale_selection} when retries_left > 0 -> claim(state, retries_left - 1)
+        result -> claim_result(state, result)
+      end
     end
   end
 

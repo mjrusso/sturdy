@@ -217,15 +217,9 @@ defmodule Sturdy.Store do
 
   @doc false
   @spec claim(t(), term(), non_neg_integer()) ::
-          {:ok, epoch()} | {:error, term()} | :stale_selection
+          {:ok, epoch()} | {:error, term()}
   def claim({module, config}, run, generation) do
-    Callback.checked(
-      fn -> module.claim(config, run, generation) end,
-      fn
-        {:error, :stale_selection} -> :stale_selection
-        result -> claim_result(result)
-      end
-    )
+    Callback.checked(fn -> module.claim(config, run, generation) end, &claim_result/1)
   end
 
   defp claim_result({:ok, nil}), do: {:error, :invalid_epoch}

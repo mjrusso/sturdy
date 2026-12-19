@@ -203,7 +203,8 @@ A long-running program can end a **segment** with
 again with a new input and replays nothing from earlier segments. See
 [Run a long-running loop](#run-a-long-running-loop).
 
-A worker **claims** the run when it starts. A later claim or edit
+A worker **claims** an unfinished run at startup. If the run has already
+returned, the worker reports its saved value without a claim. A later claim or edit
 **fences** the earlier worker, and the store rejects its writes from then
 on. The earlier worker reports `:fenced` and stops when it sees the edit or
 has a write rejected.

@@ -36,6 +36,29 @@ defmodule Sturdy.WorkerOwnershipTest do
   end
 
   describe "committed program versions" do
+    test "a saved return needs no claim, even after a stale selection", ctx do
+      {Memory, memory} = ctx.store
+      owner = self()
+      records = [Sturdy.Journal.Record.start("v1", nil), Sturdy.Journal.Record.returned(42)]
+
+      before_claim = fn ->
+        send(owner, :claim_attempt)
+        {:ok, nil} = Memory.append(memory, ctx.id, records, nil)
+      end
+
+      store = {SharedStore, {memory, before_claim}}
+      first = start(ctx, :chain, %{}, store: store)
+      assert_receive {:sturdy, ^first, _, {:returned, 42}}
+      assert_received :claim_attempt
+      refute_received :claim_attempt
+
+      ref = Process.monitor(first)
+      assert_receive {:DOWN, ^ref, :process, ^first, _reason}
+      second = start(ctx, :chain, %{}, store: store, program_version: "v2")
+      assert_receive {:sturdy, ^second, _, {:returned, 42}}
+      refute_received :claim_attempt
+    end
+
     test "the first worker records its version and later workers must match it", ctx do
       id = ctx.id
       worker = start(ctx, :return_on_message, %{}, program_version: "v1")
@@ -301,7 +324,7 @@ defmodule Sturdy.WorkerOwnershipTest do
         program_version: "v2"
       )
 
-      assert_receive {:sturdy, _, ^id, {:failed, {:claim, :contention}}}
+      assert_receive {:sturdy, _, ^id, {:failed, {:claim, :stale_selection}}}
       assert :atomics.get(attempts, 1) == 4
       refute_received {:program, _pid}
     end
