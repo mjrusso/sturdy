@@ -58,7 +58,7 @@ defmodule Sturdy.MixProject do
     [
       main: "readme",
       extras: [{readme_path, [source: "README.md"]}, "CHANGELOG.md", "LICENSE"],
-      source_ref: "main",
+      source_ref: "v#{@version}",
       groups_for_modules: [
         Programs: [Sturdy.Program],
         Hosts: [

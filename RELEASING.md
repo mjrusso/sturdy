@@ -2,15 +2,11 @@
 
 Run these commands in `nix develop` from the repository root.
 
-1. Set `@version` in `mix.exs` and move the entries under **Unreleased** into a
-   versioned section in [CHANGELOG.md](CHANGELOG.md). Set ExDoc's
-   `:source_ref` in `mix.exs` to `"v#{@version}"` for source links.
-   For the first release, change the
-   README's **Install** section to the Hex dependency, update the
-   quickstart's setup steps, and add links to Hex and HexDocs. Point
-   the README's API links to the release version on HexDocs. On subsequent
-   releases, update the installation instructions and API links to match
-   the release version.
+1. Set `@version` in `mix.exs`. Move unreleased changes into a versioned
+   section in [CHANGELOG.md](CHANGELOG.md). Update the dependency in the
+   README's **Install** and **Quickstart** sections and point its HexDocs
+   links to the new version. Point the example links in the README and
+   the new changelog entry to the release tag.
 2. Build and verify the release locally.
 
    ```sh
@@ -22,10 +18,12 @@ Run these commands in `nix develop` from the repository root.
    ```
 
    Open `doc/readme.html` and check that the quickstart appears without the
-   README banner. The package test installs the unpacked archive
-   as a dependency without Kettlecorn and runs the store contract.
-3. Commit and push the release changes, then push the matching Git tag.
-   For version 0.1.0:
+   README banner. Check that the API source links use the release tag.
+   The package test runs the store contract and the README quickstart
+   without Kettlecorn. It replaces the quickstart's `Mix.install` line
+   so the script uses the unpacked archive before the release is on Hex.
+3. Commit the release changes locally. Tag the commit and push only the
+   tag. These commands use version 0.1.0.
 
    ```sh
    git tag -a v0.1.0 -m "Sturdy 0.1.0"
@@ -35,18 +33,17 @@ Run these commands in `nix develop` from the repository root.
    needed. Use `mix hex.publish --dry-run` to build and check the package
    locally, then publish the package and its docs with `mix hex.publish`.
    See the [Hex publishing guide](https://hex.pm/docs/publish).
-5. Verify the release from a separate Mix project. Check the package page on
-   Hex and the API reference and source links on HexDocs.
+5. Run the published README quickstart unchanged. Verify the dependency
+   from a separate Mix project. Check the [Hex package](https://hex.pm/packages/sturdy)
+   and the API reference and source links on [HexDocs](https://hexdocs.pm/sturdy/).
+6. Push `main` once the package and docs are available. This keeps the
+   website from linking to an unpublished release.
 
 ## Deploy the project website
 
-Before the first push to `main`, set the publishing source to **GitHub
-Actions** in the repository's **Settings → Pages**. The
-[site workflow][site-workflow] publishes `site/` when its files or the
-workflow change on `main`. If the first push already triggered a run before
-Pages was configured, rerun the workflow from the Actions tab after setup.
-Open the URL shown in the `github-pages` deployment and check that the page
-and logo load.
-See [Publishing with a custom GitHub Actions workflow](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site#publishing-with-a-custom-github-actions-workflow).
+The [site workflow][site-workflow] publishes `site/` to
+[GitHub Pages](https://mjrusso.github.io/sturdy/) when the site or its
+workflow changes on `main`. After deployment, check that the page and
+logo load and the package and documentation links work.
 
 [site-workflow]: https://github.com/mjrusso/sturdy/blob/main/.github/workflows/site.yml

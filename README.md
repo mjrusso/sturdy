@@ -32,23 +32,27 @@ editing programs in the browser. It shows a run's journal as a tree.
 
 ## Install
 
-Sturdy requires Elixir 1.20 or later. The API is experimental and may
-change before the first Hex release. Add it from GitHub with `ref:` set
-to the full commit SHA you reviewed:
+Sturdy requires Elixir 1.20 or later. Add [Sturdy](https://hex.pm/packages/sturdy)
+to the dependencies in `mix.exs` and run `mix deps.get`.
 
 ```elixir
-{:sturdy, github: "mjrusso/sturdy", ref: "<commit-sha>"}
+{:sturdy, "~> 0.1.0"}
 ```
 
+See the [API reference](https://hexdocs.pm/sturdy/0.1.0/api-reference.html)
+for the program, host, and adapter interfaces.
+
 ## Quickstart
+
+You need Elixir 1.20 or later. The script installs Sturdy from Hex.
+You don't need a Mix project or any external services.
 
 The program gets a quote, waits for approval, then fails while formatting
 the result. You'll fix the code and finish the same run with the original
 quote and approval.
 
-Clone the repository. Save the Elixir blocks below in order as
-`quickstart.exs` in the repository root, then run `elixir quickstart.exs`
-there with Elixir 1.20 or later.
+Copy the three Elixir blocks below into `quickstart.exs` in order, then
+run `elixir quickstart.exs`.
 
 ### Define the program and handler
 
@@ -59,7 +63,7 @@ answers the price request. It prints `Pricing notebook` each time it does
 that work.
 
 ```elixir
-Mix.install([{:sturdy, path: File.cwd!()}])
+Mix.install([{:sturdy, "~> 0.1.0"}])
 
 defmodule Purchase do
   def run(item) do
@@ -841,23 +845,23 @@ Sturdy is licensed under the [Apache License 2.0](LICENSE).
 
 Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 
-[approval-example]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md
-[playground]: https://github.com/mjrusso/sturdy/blob/main/examples/playground/README.md
-[approval-resume]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#stop-and-resume-the-run
-[approval-wakeup]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#wake-a-stopped-worker
-[approval-clock-check]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#check-an-edited-guest-program
+[approval-example]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/approval/README.md
+[playground]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/playground/README.md
+[approval-resume]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/approval/README.md#stop-and-resume-the-run
+[approval-wakeup]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/approval/README.md#wake-a-stopped-worker
+[approval-clock-check]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/approval/README.md#check-an-edited-guest-program
 [slap]: https://hex.pm/packages/slap_streams
-[program-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/program.ex
-[host-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy.ex
-[store-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/store.ex
-[handler-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/handler.ex
-[cancel-job]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/handler.ex
-[runtime-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/runtime.ex
-[worker-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/worker.ex
-[process-runtime]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/runtime/process.ex
-[kettlecorn-runtime]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/runtime/kettlecorn.ex
-[check-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/check.ex
-[preview-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/preview.ex
-[journal-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/journal.ex
-[key-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/key.ex
+[program-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Program.html
+[host-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.html
+[store-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Store.html
+[handler-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Handler.html
+[cancel-job]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Handler.html#module-cancelling-a-job
+[runtime-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Runtime.html
+[worker-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Worker.html
+[process-runtime]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Runtime.Process.html
+[kettlecorn-runtime]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Runtime.Kettlecorn.html
+[check-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Check.html
+[preview-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Preview.html
+[journal-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Journal.html
+[key-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Key.html
 [kettlecorn-sandbox]: https://hexdocs.pm/kettlecorn/sandbox.html
