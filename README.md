@@ -806,8 +806,8 @@ just test-kettlecorn
 ```
 
 Run `just docs` to generate the API reference and `just package` to build the
-Hex archive locally. `just test-package` builds a fresh archive and tests it
-as a dependency without Kettlecorn. See the
+Hex archive locally. `just test-package` runs the store contract and the
+quickstart against the unpacked archive without Kettlecorn. See the
 [release steps](https://github.com/mjrusso/sturdy/blob/main/RELEASING.md).
 
 ### Replay benchmarks

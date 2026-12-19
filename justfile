@@ -73,5 +73,22 @@ test-package:
       Sturdy.StoreContract.check({Sturdy.Store.Memory, pid}, "smoke")
     '
 
+    # The release under test may not be on Hex yet.
+    awk '
+      /^## / { quickstart = ($0 == "## Quickstart") }
+      quickstart && /^```elixir$/ { code = 1; next }
+      /^```/ { code = 0 }
+      code && /^Mix[.]install\(/ {
+        print "Mix.install([{:sturdy, path: Path.expand(\"sturdy\")}])"
+        installs++
+        next
+      }
+      code { print }
+      END { if (installs != 1) exit 1 }
+    ' sturdy/README.md > quickstart.exs
+    elixir quickstart.exs | tee quickstart.log
+    test "$(grep -c '^Pricing notebook$' quickstart.log)" = 1
+    grep -Fxq 'notebook at $12: approved' quickstart.log
+
 bench:
     mix run bench/replay.exs
