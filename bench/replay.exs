@@ -1,4 +1,5 @@
 defmodule ReplayBench do
+  alias Sturdy.Journal.Record
   alias Sturdy.Program
   alias Sturdy.Store.Memory
 
@@ -6,6 +7,9 @@ defmodule ReplayBench do
   @impl true
   def dispatch(_call, :independent), do: {:ok, 1}
   def dispatch(call, :dependent), do: {:ok, 1, deps: [call.key]}
+
+  def rounds(1), do: Program.next_signal("finish")
+  def rounds(left), do: Program.continue_as_new(left - 1)
 
   def run(%{"segments" => left, "calls" => calls} = input) do
     Enum.each(1..calls, fn i -> {:ok, 1} = Program.call("work", %{"i" => i}) end)
@@ -37,6 +41,41 @@ defmodule ReplayBench do
     :io.format("~8B ~14B ~10B ~16B ~12B~n", [segments, calls, recovery, current, full])
   end
 
+  def measure_signals(segments) do
+    {:ok, store} = Memory.start_link()
+
+    opts = [
+      store: {Memory, store},
+      run_id: "signals",
+      entry: {__MODULE__, :rounds},
+      program_version: "v2"
+    ]
+
+    records =
+      Enum.flat_map(1..segments, fn i ->
+        start =
+          if i == 1, do: Record.start("v1", segments), else: Record.continued(i, segments - i + 1)
+
+        signal = %{
+          "type" => "signal",
+          "id" => Integer.to_string(i),
+          "topic" => "buffered",
+          "value" => i
+        }
+
+        [start, signal]
+      end)
+
+    {:ok, nil} = Memory.append(store, "signals", records, nil)
+    run = fn -> preview(opts, [from: 1], segments) end
+    elapsed = median(run)
+    report = run.()
+    ^segments = length(Sturdy.Journal.signals(Sturdy.Preview.current(report).recorded))
+    bytes = :erts_debug.size_shared(report) * :erlang.system_info(:wordsize)
+    Agent.stop(store)
+    :io.format("~8B ~12B ~14B~n", [segments, elapsed, bytes])
+  end
+
   defp stop_at_wait(opts) do
     {:ok, pid} = Sturdy.Worker.start_link(opts)
     await_wait(pid)
@@ -59,6 +98,7 @@ defmodule ReplayBench do
 
     ^count = length(reports)
     {:waiting, [_]} = Sturdy.Preview.current(preview).outcome
+    preview
   end
 
   defp median(fun) do
@@ -77,3 +117,7 @@ end
 
 IO.puts("Each call adds one dependency ID")
 ReplayBench.measure(1, 250, :dependent)
+
+IO.puts("One buffered signal with a unique ID per segment")
+IO.puts("segments  preview all   report bytes")
+for segments <- [100, 200, 400], do: ReplayBench.measure_signals(segments)

@@ -711,14 +711,20 @@ as a dependency without Kettlecorn. See the
 ### Replay benchmarks
 
 Run `just bench` to measure worker recovery and previews with the in-memory
-store. Each run stops at a signal wait after a series of completed calls.
+store. In the first six cases, the program completes a series of calls,
+then waits for a signal.
 Recovery includes starting a worker, replaying to the wait, and stopping
 the worker. The previews cover the current segment or the whole run.
 
 The first five cases use independent calls, including 1,000 calls split
-across 1, 10, and 100 segments. In the last case, each of 250 calls adds
-a dependency ID to the keys of all later calls.
-The worker reads the full journal but replays only the last segment.
+across 1, 10, and 100 segments. In the sixth case, each of 250 calls adds
+a dependency ID to the keys of all later calls. The worker reads the full
+journal but replays only the last segment.
+
+The final cases buffer one signal with a unique ID per segment. They measure
+how long it takes to preview the whole run and how many bytes the report
+occupies on the BEAM heap, counting shared data once.
+
 Each time is the median of 11 runs after one warm-up. Setup time is excluded.
 
 ## License

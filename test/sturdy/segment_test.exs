@@ -218,6 +218,11 @@ defmodule Sturdy.SegmentTest do
     :ok = Sturdy.signal(ctx.store, id, "approval", "before", id: "first")
     :ok = Sturdy.signal(ctx.store, id, "approval", "after")
     assert_receive {:sturdy, _, ^id, {:returned, ["before", "after"]}}
+
+    assert {:ok, %{segments: [first, second]}} = preview(ctx, :signals_after_round)
+    assert [%{id: "first", value: "before"}] = Sturdy.Journal.signals(first.recorded)
+    assert Sturdy.Journal.signals(second.recorded) == []
+    assert second.outcome == {:returned, ["before", "after"]}
   end
 
   test "a late result cannot resolve a call with the same key in a later segment", ctx do

@@ -433,7 +433,9 @@ defmodule Sturdy.Journal do
   def next_version(journal), do: journal.program_version
 
   @doc false
-  def preview_snapshot(journal), do: suspend_waits(%{journal | ended: nil})
+  # A preview can consume buffered signals, but no new signals arrive during replay.
+  def preview_snapshot(journal),
+    do: suspend_waits(%{journal | ended: nil, signal_ids: MapSet.new()})
 
   defp fold_record(%{ended: {:returned, _}} = journal, _record), do: {journal, nil}
 

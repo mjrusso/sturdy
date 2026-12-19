@@ -183,17 +183,20 @@ defmodule Sturdy.Preview do
 
   defp execute(journal, options, timeout) do
     input = Journal.program_input(journal, options.input)
-    journal = %{journal | store: nil}
-    caller = self()
     deadline = deadline(timeout)
+
+    # Sending the recorded journals back from separate processes would
+    # duplicate the signal history shared by successive segments.
+    recorded = %{journal | store: nil}
+    snapshot = Journal.preview_snapshot(recorded)
+    caller = self()
     runtime = options.runtime
     entry = options.entry
 
     {pid, monitor} =
       spawn_monitor(fn ->
         state = %{
-          journal: Journal.preview_snapshot(journal),
-          recorded: journal,
+          journal: snapshot,
           branches: Branches.new(),
           reached: %{},
           steps: %{[] => []},
@@ -208,12 +211,22 @@ defmodule Sturdy.Preview do
     receive do
       {:sturdy_preview, ^pid, result} ->
         Process.demonitor(monitor, [:flush])
-        result
+        report(result, recorded)
 
       {:DOWN, ^monitor, :process, ^pid, reason} ->
         {:error, {:preview_process, reason}}
     end
   end
+
+  defp report({:ok, fields}, recorded) do
+    ending = ending(fields.outcome, recorded.ended)
+    {:ok, struct!(Segment, Map.merge(fields, %{recorded: recorded, ending: ending}))}
+  end
+
+  defp report({:error, {:cleanup, result, diagnostic}}, recorded),
+    do: {:error, {:cleanup, report(result, recorded), diagnostic}}
+
+  defp report({:error, _reason} = error, _recorded), do: error
 
   defp run_preview(state, {adapter, _opts} = runtime, entry, input) do
     case Callback.start_runtime(runtime, entry, input) do
@@ -347,10 +360,8 @@ defmodule Sturdy.Preview do
     groups = Enum.group_by(Map.values(state.reached), &elem(&1, 0), &elem(&1, 1))
     not_reached = state.journal.calls |> Map.drop(Map.keys(state.reached)) |> Map.values()
 
-    %Segment{
-      recorded: state.recorded,
+    %{
       outcome: outcome,
-      ending: ending(outcome, state.recorded.ended),
       reused: calls_with_outcomes(groups[:reused], state),
       new_calls: calls_with_outcomes(groups[:new_calls], state),
       pending: calls_with_outcomes(groups[:pending], state),

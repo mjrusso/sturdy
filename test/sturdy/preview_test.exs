@@ -731,7 +731,7 @@ defmodule Sturdy.PreviewTest do
     runtime =
       {OrderedRuntime, requests: [{:call, [], "question", %{}, []}], raise_on_stop: "stop failed"}
 
-    assert {:error, {:cleanup, {:ok, %{outcome: {:waiting, [_]}}}, diagnostic}} =
+    assert {:error, {:cleanup, {:ok, %{outcome: {:waiting, [_]}} = report}, diagnostic}} =
              Sturdy.preview(
                program_version: "v2",
                store: ctx.store,
@@ -740,6 +740,9 @@ defmodule Sturdy.PreviewTest do
                entry: {Programs, :run}
              )
 
+    assert report.recorded.segment == 1
+    assert report.recorded.store == nil
+    assert report.ending == :current
     assert diagnostic =~ "stop failed"
   end
 
