@@ -218,7 +218,9 @@ defmodule Sturdy do
       waiting for program events. Slow runtime callbacks, including
       cleanup, can delay the return.
 
-  Invalid options raise `ArgumentError`.
+  Invalid worker or preview options raise `ArgumentError`. If a built-in
+  runtime rejects its configuration, the preview returns
+  `{:error, {:start, reason}}`.
 
   See `Sturdy.Preview` for the report and for the errors a preview returns.
   """

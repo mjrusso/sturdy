@@ -126,8 +126,9 @@ defmodule Sturdy.Worker do
   | `{:runtime, :reply, message}` | The runtime couldn't deliver a reply to the program. |
   | `{:runtime, :stop, message}` | The runtime failed to stop at `continue_as_new/1`. The segment remains unfinished. |
 
-  The worker checks the version and input before claiming the run, so a
-  mismatch leaves the current claim intact.
+  Before claiming the run, the worker checks the version, input, and
+  built-in runtime options. An error leaves the current claim intact.
+  The Kettlecorn VM checks its own options when it starts.
   """
 
   use GenServer, restart: :temporary
@@ -220,8 +221,11 @@ defmodule Sturdy.Worker do
   @doc """
   Starts a worker. If a worker already registered the same store and run
   ID on this node, returns `{:error, {:already_started, pid}}`. Raises
-  `ArgumentError` for missing, unknown, or malformed options. Each adapter
-  validates its own configuration.
+  `ArgumentError` for missing, unknown, or malformed worker options.
+
+  For unfinished runs, the worker checks built-in runtime options before
+  claiming the run. If that check fails, the owner receives
+  `{:failed, {:start, reason}}`.
 
   A successful start returns `{:ok, pid}`. The worker loads the journal
   asynchronously. If the run has returned, it reports the saved value
@@ -728,8 +732,19 @@ defmodule Sturdy.Worker do
     |> then(&Journal.to_calls(state.journal, &1))
   end
 
+  defp check_runtime(%{runtime: {adapter, opts}} = state)
+       when adapter in [Sturdy.Runtime.Process, Sturdy.Runtime.Kettlecorn] do
+    case adapter.validate_options(opts) do
+      :ok -> :ok
+      {:error, reason} -> fail(state, {:start, reason})
+    end
+  end
+
+  defp check_runtime(_state), do: :ok
+
   defp claim(state, retries_left) do
-    with {:ok, state} <- refresh(state) do
+    with {:ok, state} <- refresh(state),
+         :ok <- check_runtime(state) do
       case Store.claim(state.store, state.id, state.journal.selection_generation) do
         {:error, :stale_selection} when retries_left > 0 -> claim(state, retries_left - 1)
         result -> claim_result(state, result)

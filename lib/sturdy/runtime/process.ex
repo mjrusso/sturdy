@@ -1,6 +1,6 @@
 defmodule Sturdy.Runtime.Process do
   @moduledoc """
-  Runs a program as ordinary processes on this node.
+  Runs a program as ordinary processes on this node. Accepts no options.
 
   Use this adapter for tests and trusted programs. Direct clock reads and
   network calls can change a program's path on replay. Calls through
@@ -13,8 +13,16 @@ defmodule Sturdy.Runtime.Process do
   @behaviour Sturdy.Runtime
   @behaviour Sturdy.Runtime.Program
 
+  @doc false
+  def validate_options([]), do: :ok
+  def validate_options(_opts), do: {:error, "Sturdy.Runtime.Process accepts no options"}
+
   @impl Sturdy.Runtime
-  def start(worker, entry, input, _opts) do
+  def start(worker, entry, input, opts) do
+    with :ok <- validate_options(opts), do: start_process(worker, entry, input)
+  end
+
+  defp start_process(worker, entry, input) do
     pid =
       spawn_link(fn ->
         Process.flag(:trap_exit, true)

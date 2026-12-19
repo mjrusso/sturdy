@@ -884,6 +884,35 @@ defmodule Sturdy.PreviewTest do
       assert Enum.map(Sturdy.Journal.calls(journal), & &1.args["agent"]) == ["a", "b"]
     end
 
+    test "invalid runtime options leave the journal and current claim intact", ctx do
+      {Memory, memory} = ctx.store
+      {:ok, epoch} = Memory.claim(memory, ctx.id, 0)
+
+      for {runtime, hint} <- [
+            {{Sturdy.Runtime.Process, max_lifetime: 1000}, "accepts no options"},
+            {{Sturdy.Runtime.Kettlecorn, max_lifetime: 1000}, ":vm"},
+            {{Sturdy.Runtime.Kettlecorn, app: nil}, ":app"},
+            {{Sturdy.Runtime.Kettlecorn, app: "bundle", vm: :invalid}, ":vm"}
+          ] do
+        opts = [
+          program_version: "v2",
+          store: ctx.store,
+          run_id: ctx.id,
+          entry: {Programs, :chain},
+          runtime: runtime
+        ]
+
+        assert {:error, {:start, message}} = Sturdy.preview(opts)
+        assert message =~ hint
+        {:ok, worker} = Sturdy.Worker.start_link(opts)
+        ref = Process.monitor(worker)
+        assert_receive {:sturdy, ^worker, _, {:failed, {:start, ^message}}}
+        assert_receive {:DOWN, ^ref, :process, ^worker, _}
+        assert {:ok, [], 0} = Memory.load(memory, ctx.id, nil)
+        assert {:ok, ^epoch} = Memory.append(memory, ctx.id, [], epoch)
+      end
+    end
+
     test "a preview rejects an unknown option", ctx do
       assert_raise ArgumentError, ~r/unknown keys \[:entrypoint\]/, fn ->
         Sturdy.preview(

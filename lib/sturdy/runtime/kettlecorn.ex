@@ -389,19 +389,37 @@ defmodule Sturdy.Runtime.Kettlecorn do
 
   @impl true
   def start(worker, {_module, _function} = entry, input, opts) do
-    vm = Keyword.get(opts, :vm, [])
-
-    with {:ok, app} <- Keyword.fetch(opts, :app),
-         true <- Keyword.keyword?(vm),
-         nil <- Enum.find(vm, fn {key, _} -> key in [:app, :stop_with, :handler, :handlers] end) do
-      vm = Keyword.put(vm, :app, app)
+    with :ok <- validate_options(opts) do
+      vm = Keyword.put(Keyword.get(opts, :vm, []), :app, Keyword.fetch!(opts, :app))
       {:ok, spawn(fn -> run_attempt(worker, entry, input, vm) end)}
-    else
-      :error -> {:error, "the :app option is required"}
-      false -> {:error, "the :vm option must be a keyword list"}
-      {key, _value} -> {:error, "#{inspect(key)} is reserved by the Sturdy runtime"}
     end
   end
+
+  @doc false
+  def validate_options(opts) do
+    case Keyword.validate(opts, [:app, vm: []]) do
+      {:ok, opts} ->
+        validate_bundle(opts[:app], opts[:vm])
+
+      {:error, keys} ->
+        {:error, "duplicate or unknown keys #{inspect(keys)}. Pass VM options under :vm"}
+    end
+  end
+
+  defp validate_bundle(app, vm) when is_binary(app) and byte_size(app) > 0 do
+    cond do
+      not Keyword.keyword?(vm) ->
+        {:error, "the :vm option must be a keyword list"}
+
+      key = Enum.find(Keyword.keys(vm), &(&1 in [:app, :stop_with, :handler, :handlers])) ->
+        {:error, "#{inspect(key)} is reserved by the Sturdy runtime"}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_bundle(_app, _vm), do: {:error, "the :app option must be a bundle path"}
 
   @impl true
   def reply(_handle, from, result) do
