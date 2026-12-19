@@ -15,7 +15,7 @@ defmodule Sturdy.Program do
   Sturdy normalizes inputs, call arguments, outcomes, handler data,
   signals, and return values through JSON. Use UTF-8 strings, numbers,
   atoms, proper lists, and plain maps. Map keys must be strings or atoms
-  other than `nil`.
+  other than `nil`. The JSON decoder accepts integers of up to 310 digits.
 
   Atom keys become strings. Atom values also become strings except for
   `nil`, `true`, and `false`. For example, `%{status: :approved}`

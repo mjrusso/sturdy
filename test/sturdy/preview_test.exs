@@ -285,6 +285,7 @@ defmodule Sturdy.PreviewTest do
           "negative timeout",
           "atom resource",
           "tuple",
+          "oversized integer",
           "improper list"
         ] do
       ctx = %{ctx | id: "#{ctx.id}-#{request}"}
@@ -372,6 +373,7 @@ defmodule Sturdy.PreviewTest do
   defp call_request("negative timeout"), do: {%{}, [timeout: -1]}
   defp call_request("atom resource"), do: {%{}, [exclusive: :agent]}
   defp call_request("tuple"), do: {%{"invalid" => {:tuple, 1}}, []}
+  defp call_request("oversized integer"), do: {%{"large" => Integer.pow(10, 310)}, []}
   defp call_request("improper list"), do: {%{"invalid" => [1 | :invalid]}, []}
   defp call_request("resource a"), do: {%{}, [exclusive: "agent:a"]}
 

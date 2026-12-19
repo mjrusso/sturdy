@@ -333,7 +333,7 @@ journal while a run's worker is running or stopped.
   buffered if no call is waiting on that topic. For sends you may retry,
   supply a stable `id:` and reuse the same ID, topic, and value.
 - `complete/3` records the outcome of an external call. Pass the call
-  from the handler, a worker event, or the journal.
+  from `dispatch/2`, a `{:waiting, calls}` event, or the journal.
 - `journal/3` reads the current segment by default. Pass `segment: n` to
   read an earlier segment as it was when it ended.
 - `journals/2` returns all segments in order with one store read.

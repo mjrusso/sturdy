@@ -363,8 +363,14 @@ defmodule Sturdy.WorkerTest do
       Sturdy.complete(call, {:ok, invalid})
     end
 
-    assert_raise ArgumentError, ~r/dependencies must be a list of strings/, fn ->
-      Sturdy.complete(call, {:ok, "A"}, deps: ["valid" | :invalid])
+    assert_raise ArgumentError, ~r/completion must be/, fn ->
+      Sturdy.complete(call, :pending)
+    end
+
+    for deps <- [[:turn], ["valid" | :invalid]] do
+      assert_raise ArgumentError, ~r/dependencies must be a list of strings/, fn ->
+        Sturdy.complete(call, {:ok, "A"}, deps: deps)
+      end
     end
 
     assert_raise ArgumentError, ~r/JSON strings must be valid UTF-8/, fn ->
@@ -1159,8 +1165,14 @@ defmodule Sturdy.WorkerTest do
     test "the worker rejects unknown options and invalid versions", ctx do
       options = [run_id: ctx.id, store: ctx.store, entry: {Programs, :chain}]
 
-      assert_raise ArgumentError, ~r/unknown keys \[:handlr\]/, fn ->
-        Sturdy.Worker.start_link([handlr: nil] ++ options)
+      for key <- [:handlr, :store] do
+        error =
+          assert_raise ArgumentError, fn ->
+            Sturdy.Worker.start_link([{key, "config-sentinel"} | options])
+          end
+
+        assert error.message =~ inspect([key])
+        refute error.message =~ "config-sentinel"
       end
 
       assert_raise ArgumentError, ~r/:program_version must be a nonempty string/, fn ->
@@ -1170,6 +1182,29 @@ defmodule Sturdy.WorkerTest do
       assert_raise ArgumentError, ~r/the :entry option is required/, fn ->
         Sturdy.Worker.start_link(run_id: ctx.id, store: ctx.store)
       end
+    end
+
+    test "malformed options fail before a worker can claim or write the run", ctx do
+      options = resume_options(ctx, {Programs, :chain})
+      {Memory, memory} = ctx.store
+      {:ok, epoch} = Memory.claim(memory, ctx.id, 0)
+
+      for {key, value} <- [
+            owner: nil,
+            store: :invalid,
+            entry: :invalid,
+            entry: {"Elixir.Guest", :run},
+            handler: :invalid,
+            runtime: :invalid,
+            runtime: {Sturdy.Runtime.Process, :invalid}
+          ] do
+        invalid = Keyword.put(options, key, value)
+        assert_raise ArgumentError, fn -> Sturdy.Worker.start_link(invalid) end
+        assert_raise ArgumentError, fn -> Sturdy.preview(invalid) end
+      end
+
+      assert {:ok, [], 0} = Memory.load(memory, ctx.id, nil)
+      assert {:ok, ^epoch} = Memory.append(memory, ctx.id, [], epoch)
     end
 
     test "the runtime defaults to Sturdy.Runtime.Process", ctx do

@@ -22,8 +22,54 @@ defmodule Sturdy.Journal.Record do
     }
   end
 
+  def completion(call, outcome, opts), do: handler_result(call, outcome, opts, :complete)
+
+  def dispatch_result(_call, :pending), do: :pending
+
+  def dispatch_result(call, {status, value, opts}) when is_list(opts),
+    do: handler_result(call, {status, value}, opts, :dispatch)
+
+  def dispatch_result(call, outcome), do: handler_result(call, outcome, [], :dispatch)
+
+  defp handler_result(call, {status, value}, opts, source) when status in [:ok, :error] do
+    deps = opts |> Keyword.validate!(deps: []) |> Keyword.fetch!(:deps)
+
+    unless Key.dependency_ids?(deps) do
+      label = if source == :dispatch, do: "handler dispatch/2", else: "completion"
+      raise ArgumentError, "#{label} dependencies must be a list of strings"
+    end
+
+    result(call.segment, call.key, {status, handler_json(value, source)}, deps)
+  end
+
+  defp handler_result(_call, _other, _opts, :complete),
+    do: raise(ArgumentError, "completion must be {:ok, value} or {:error, reason}")
+
+  defp handler_result(_call, other, _opts, :dispatch) do
+    raise ArgumentError,
+          "handler dispatch/2 must return {:ok, value}, {:error, reason}, either with " <>
+            "options, or :pending, got: #{inspect(other)}"
+  end
+
   def data(segment, key, data),
-    do: %{"type" => "data", "segment" => segment, "key" => key, "data" => data}
+    do: %{
+      "type" => "data",
+      "segment" => segment,
+      "key" => key,
+      "data" => handler_json(data, :put_data)
+    }
+
+  defp handler_json(value, source) do
+    Key.json(value)
+  rescue
+    error in ArgumentError ->
+      message =
+        if source == :dispatch,
+          do: "handler dispatch/2 returned an invalid payload",
+          else: "invalid handler payload"
+
+      reraise ArgumentError, "#{message} (#{Exception.message(error)})", __STACKTRACE__
+  end
 
   def wait_resumed(segment, key),
     do: %{"type" => "wait_resumed", "segment" => segment, "key" => key}

@@ -72,7 +72,11 @@ defmodule Sturdy.Key do
   # run and every replay see the same value.
   @doc false
   @spec json(term()) :: term()
-  def json(value), do: value |> encode() |> JSON.decode!()
+  def json(value) do
+    value |> encode() |> JSON.decode!()
+  rescue
+    error in JSON.DecodeError -> reraise ArgumentError, Exception.message(error), __STACKTRACE__
+  end
 
   @doc false
   @spec encode(term()) :: String.t()

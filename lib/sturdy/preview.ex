@@ -54,6 +54,7 @@ defmodule Sturdy.Preview do
   alias Sturdy.Callback
   alias Sturdy.Journal
   alias Sturdy.Journal.Selection
+  alias Sturdy.Options
   alias Sturdy.Preview.Segment
   alias Sturdy.Replay
   alias Sturdy.Store
@@ -103,10 +104,11 @@ defmodule Sturdy.Preview do
   @doc false
   @spec run(keyword(), keyword()) :: result()
   def run(options, preview_opts) do
-    {options, preview_opts, timeout, input} = prepare(options, preview_opts, from: nil)
+    options = Options.worker!(options)
+    preview_opts = Options.preview!(preview_opts, from: nil)
 
     segments =
-      case Keyword.fetch!(preview_opts, :from) do
+      case preview_opts.from do
         nil ->
           nil
 
@@ -115,18 +117,18 @@ defmodule Sturdy.Preview do
           {from, nil}
       end
 
-    with {:ok, journals, cursor} <- load(options, input, segments),
+    with {:ok, journals, cursor} <- load(options, segments),
          current = List.last(journals),
-         {:ok, reports} <- run_segments(journals, options, input, timeout) do
+         {:ok, reports} <- run_segments(journals, options, preview_opts.timeout) do
       {:ok,
        %__MODULE__{
-         run_id: Keyword.fetch!(options, :run_id),
-         program_version: Keyword.fetch!(options, :program_version),
+         run_id: options.run_id,
+         program_version: options.program_version,
          current: current.segment,
          segments: reports,
          diverges_at: first_segment(reports, &differs?/1),
          unknown_at: first_segment(reports, &unknown?/1),
-         store: Keyword.fetch!(options, :store),
+         store: options.store,
          cursor: cursor,
          selection: Selection.request(current)
        }}
@@ -136,57 +138,40 @@ defmodule Sturdy.Preview do
   @doc false
   @spec run_segment(keyword(), pos_integer(), keyword()) :: segment_result()
   def run_segment(options, segment, preview_opts) do
-    {options, _preview_opts, timeout, input} = prepare(options, preview_opts, [])
+    options = Options.worker!(options)
+    preview_opts = Options.preview!(preview_opts, [])
     positive!(segment, "the segment")
 
-    with {:ok, [journal], _cursor} <- load(options, input, {segment, segment}),
-         do: execute(journal, options, Journal.program_input(journal, input), timeout)
-  end
-
-  defp prepare(options, preview_opts, defaults) do
-    options = Sturdy.Worker.validate_options!(options)
-    preview_opts = Keyword.validate!(preview_opts, [timeout: 30_000] ++ defaults)
-    timeout = Keyword.fetch!(preview_opts, :timeout)
-
-    unless timeout == :infinity or (is_integer(timeout) and timeout >= 0) do
-      raise ArgumentError,
-            ":timeout must be a non-negative integer or :infinity, got: #{inspect(timeout)}"
-    end
-
-    {options, preview_opts, timeout, Sturdy.Worker.supplied_input(options)}
+    with {:ok, [journal], _cursor} <- load(options, {segment, segment}),
+         do: execute(journal, options, preview_opts.timeout)
   end
 
   defp positive!(value, _name) when is_integer(value) and value > 0, do: :ok
 
-  defp positive!(value, name),
-    do: raise(ArgumentError, "#{name} must be a positive integer, got: #{inspect(value)}")
+  defp positive!(_value, name),
+    do: raise(ArgumentError, "#{name} must be a positive integer")
 
   # The current segment's journal, or the journals of segment `from`
   # through segment `to` (the current one when `to` is nil).
-  defp load(options, input, nil) do
+  defp load(options, nil) do
     with {:ok, current, cursor} <-
-           Journal.load(Keyword.fetch!(options, :store), Keyword.fetch!(options, :run_id)),
-         do: checked([current], cursor, input)
+           Journal.load(options.store, options.run_id),
+         do: checked([current], cursor, options.input)
   end
 
-  defp load(options, input, {from, to}) do
-    store = Keyword.fetch!(options, :store)
-    run_id = Keyword.fetch!(options, :run_id)
-
-    with {:ok, journals, cursor} <- Journal.load_segments(store, run_id, from, to),
-         do: checked(journals, cursor, input)
+  defp load(options, {from, to}) do
+    with {:ok, journals, cursor} <- Journal.load_segments(options.store, options.run_id, from, to),
+         do: checked(journals, cursor, options.input)
   end
 
   defp checked(journals, cursor, input) do
     with :ok <- Journal.check_input(List.last(journals), input), do: {:ok, journals, cursor}
   end
 
-  defp run_segments(segments, options, input, timeout) do
+  defp run_segments(segments, options, timeout) do
     segments
     |> Enum.reduce_while({:ok, []}, fn journal, {:ok, reports} ->
-      input = Journal.program_input(journal, input)
-
-      case execute(journal, options, input, timeout) do
+      case execute(journal, options, timeout) do
         {:ok, report} -> {:cont, {:ok, [report | reports]}}
         error -> {:halt, error}
       end
@@ -208,12 +193,13 @@ defmodule Sturdy.Preview do
 
   defp unknown?(ending), do: ending == :not_reached or match?({:crashed, _reason}, ending)
 
-  defp execute(journal, options, input, timeout) do
+  defp execute(journal, options, timeout) do
+    input = Journal.program_input(journal, options.input)
     journal = %{journal | store: nil}
     caller = self()
     deadline = deadline(timeout)
-    runtime = Keyword.fetch!(options, :runtime)
-    entry = Keyword.fetch!(options, :entry)
+    runtime = options.runtime
+    entry = options.entry
 
     {pid, monitor} =
       spawn_monitor(fn ->

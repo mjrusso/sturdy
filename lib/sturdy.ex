@@ -88,7 +88,7 @@ defmodule Sturdy do
   @spec put_data(Call.t(), map()) :: :ok | {:error, term()}
   def put_data(%Call{} = call, data) when is_map(data) do
     store = recorded_call!(call, "Sturdy.put_data/2")
-    record = Record.data(call.segment, call.key, handler_json(data))
+    record = Record.data(call.segment, call.key, data)
     append_outside(store, call.run_id, record)
   end
 
@@ -118,14 +118,8 @@ defmodule Sturdy do
   @spec complete(Call.t(), {:ok, term()} | {:error, term()}, keyword()) :: :ok | {:error, term()}
   def complete(%Call{} = call, outcome, opts \\ []) do
     store = recorded_call!(call, "Sturdy.complete/3")
-    deps = deps!(opts)
-    outcome = completion!(outcome, deps)
-
-    append_outside(
-      store,
-      call.run_id,
-      Record.result(call.segment, call.key, outcome, deps)
-    )
+    record = Record.completion(call, outcome, opts)
+    append_outside(store, call.run_id, record)
   end
 
   defp recorded_call!(%Call{store: nil}, function) do
@@ -205,9 +199,9 @@ defmodule Sturdy do
 
   Pass the options you would use to start the replacement worker (see
   `Sturdy.Worker`). Set `:program_version` to the replacement's label.
-  The preview ignores worker-only options such as `:handler` and `:owner`.
+  The preview validates `:handler` and `:owner` but uses neither.
 
-  Each segment uses its recorded input. Before the first worker starts,
+  Each segment uses its recorded input. If `journal.input` is `:unrecorded`,
   the preview uses `:input`, which defaults to `nil`. While the first
   segment is unfinished, supplying a different input returns
   `{:error, {:input_mismatch, supplied, recorded}}`.
@@ -317,28 +311,6 @@ defmodule Sturdy do
   @spec select_next_version(Preview.t()) :: :ok | {:error, term()}
   def select_next_version(%Preview{store: store, run_id: run_id} = preview) do
     Selection.select(store, run_id, preview.selection, preview.program_version)
-  end
-
-  defp deps!(opts), do: opts |> Keyword.validate!(deps: []) |> Keyword.fetch!(:deps)
-
-  defp completion!({status, value}, deps) when status in [:ok, :error] do
-    unless Key.dependency_ids?(deps) do
-      raise ArgumentError, "completion dependencies must be a list of strings"
-    end
-
-    {status, handler_json(value)}
-  end
-
-  defp completion!(_outcome, _deps),
-    do: raise(ArgumentError, "completion must be {:ok, value} or {:error, reason}")
-
-  defp handler_json(value) do
-    Key.json(value)
-  rescue
-    error in ArgumentError ->
-      reraise ArgumentError,
-              "invalid handler payload (#{Exception.message(error)})",
-              __STACKTRACE__
   end
 
   defp signal_json(value) do

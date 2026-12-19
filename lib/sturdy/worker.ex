@@ -36,8 +36,9 @@ defmodule Sturdy.Worker do
       Defaults to `nil`. The first worker records the normalized value
       and passes it to the program. For example, `%{round: 1}` becomes
       `%{"round" => 1}`. Keep secrets out of the journal.
-      Omit `:input` when resuming. An unfinished first segment rejects a
-      different input. Later segments use the state passed to
+      When resuming, pass the original `:input` again if `journal.input` is
+      `:unrecorded`. Otherwise, omit it. An unfinished first segment rejects
+      a different input. Later segments use the state passed to
       `Sturdy.Program.continue_as_new/1` and ignore `:input`.
     * `:handler`: `{module, config}` implementing `Sturdy.Handler` for
       external calls.
@@ -137,6 +138,7 @@ defmodule Sturdy.Worker do
   alias Sturdy.Journal
   alias Sturdy.Journal.Record
   alias Sturdy.Key
+  alias Sturdy.Options
   alias Sturdy.Replay
   alias Sturdy.Store
 
@@ -186,17 +188,6 @@ defmodule Sturdy.Worker do
   @journal_poll_interval 1_000
   @claim_retries 3
 
-  @option_names [
-    :run_id,
-    :store,
-    :entry,
-    :runtime,
-    :program_version,
-    :input,
-    :handler,
-    :owner
-  ]
-
   @doc """
   A child spec for starting a worker under a supervisor. Its ID is
   derived from the store descriptor and run ID. Raises `ArgumentError`
@@ -210,11 +201,14 @@ defmodule Sturdy.Worker do
   """
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(options) do
-    unless Keyword.has_key?(options, :owner) do
-      raise ArgumentError, "a supervised Sturdy.Worker needs an :owner option"
-    end
+    opts = Options.child_spec!(options)
 
-    key = :erlang.term_to_binary(registration_key(options), [:deterministic])
+    key =
+      :erlang.term_to_binary(
+        {opts.store, opts.run_id},
+        [:deterministic]
+      )
+
     id = :crypto.hash(:sha256, key)
 
     %{
@@ -227,9 +221,8 @@ defmodule Sturdy.Worker do
   @doc """
   Starts a worker. If a worker already registered the same store and run
   ID on this node, returns `{:error, {:already_started, pid}}`. Raises
-  `ArgumentError` for an unknown option, a missing required option, an
-  invalid `:program_version`, or an `:input` outside the journal payload
-  format.
+  `ArgumentError` for missing, unknown, or malformed options. Each adapter
+  validates its own configuration.
 
   A successful start returns `{:ok, pid}`. The worker loads the journal and
   claims the run asynchronously. The owner receives read and claim failures
@@ -237,52 +230,9 @@ defmodule Sturdy.Worker do
   """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(options) do
-    options = options |> validate_options!() |> Keyword.put_new(:owner, self())
-    name = {:via, Registry, {Sturdy.Registry, registration_key(options)}}
+    options = Options.worker!(options)
+    name = {:via, Registry, {Sturdy.Registry, {options.store, options.run_id}}}
     GenServer.start_link(__MODULE__, options, name: name)
-  end
-
-  defp registration_key(options) do
-    {Keyword.fetch!(options, :store), Keyword.fetch!(options, :run_id)}
-  end
-
-  @doc false
-  def validate_options!(options) do
-    options =
-      options
-      |> Keyword.validate!(@option_names)
-      |> Keyword.put_new(:runtime, {Sturdy.Runtime.Process, []})
-
-    for key <- [:run_id, :store, :entry, :program_version], not Keyword.has_key?(options, key) do
-      raise ArgumentError, "the #{inspect(key)} option is required"
-    end
-
-    version = Keyword.fetch!(options, :program_version)
-
-    unless Record.valid_program_version?(version) do
-      raise ArgumentError, ":program_version must be a nonempty string, got: #{inspect(version)}"
-    end
-
-    case Keyword.fetch(options, :input) do
-      {:ok, input} -> Keyword.put(options, :input, input_json(input))
-      :error -> options
-    end
-  end
-
-  @doc false
-  @spec supplied_input(keyword()) :: Journal.supplied_input()
-  def supplied_input(options) do
-    case Keyword.fetch(options, :input) do
-      {:ok, input} -> {:supplied, input}
-      :error -> :none
-    end
-  end
-
-  defp input_json(input) do
-    Key.json(input)
-  rescue
-    error in ArgumentError ->
-      reraise ArgumentError, "invalid :input: " <> Exception.message(error), __STACKTRACE__
   end
 
   @doc false
@@ -295,18 +245,18 @@ defmodule Sturdy.Worker do
 
   @impl true
   def init(options) do
-    id = Keyword.fetch!(options, :run_id)
-    store = Keyword.fetch!(options, :store)
+    id = options.run_id
+    store = options.store
 
     state = %{
       id: id,
       store: store,
-      runtime: Keyword.fetch!(options, :runtime),
-      entry: Keyword.fetch!(options, :entry),
-      program_version: Keyword.get(options, :program_version),
-      input: supplied_input(options),
-      handler: Keyword.get(options, :handler),
-      owner: Keyword.fetch!(options, :owner),
+      runtime: options.runtime,
+      entry: options.entry,
+      program_version: options.program_version,
+      input: options.input,
+      handler: options.handler,
+      owner: options.owner,
       epoch: nil,
       generation: nil,
       journal: Journal.new(id, store),
@@ -553,46 +503,6 @@ defmodule Sturdy.Worker do
     end
   end
 
-  defp dispatch(state, call) do
-    invoked =
-      Callback.invoke(fn ->
-        {module, config} = state.handler
-        dispatch_result(module.dispatch(call, config))
-      end)
-
-    with {:ok, result} <- invoked, do: result
-  end
-
-  defp dispatch_result(:pending), do: :pending
-
-  defp dispatch_result({status, value}) when status in [:ok, :error],
-    do: dispatch_result({status, value, []})
-
-  defp dispatch_result({status, value, opts}) when status in [:ok, :error] and is_list(opts) do
-    deps = opts |> Keyword.validate!(deps: []) |> Keyword.fetch!(:deps)
-
-    unless Key.dependency_ids?(deps) do
-      raise ArgumentError, "handler dispatch/2 dependencies must be a list of strings"
-    end
-
-    {:outcome, {status, dispatch_json(value)}, deps}
-  end
-
-  defp dispatch_result(other) do
-    raise ArgumentError,
-          "handler dispatch/2 must return {:ok, value}, {:error, reason}, either with " <>
-            "options, or :pending, got: #{inspect(other)}"
-  end
-
-  defp dispatch_json(value) do
-    Key.json(value)
-  rescue
-    error in ArgumentError ->
-      reraise ArgumentError,
-              "handler dispatch/2 returned an invalid payload (#{Exception.message(error)})",
-              __STACKTRACE__
-  end
-
   defp activate(state, %{key: key}) when is_map_key(state.active, key),
     do: {:ok, state}
 
@@ -607,15 +517,16 @@ defmodule Sturdy.Worker do
         token = make_ref()
         timer = arm(key, token, deadline, now)
 
+        state = put_in(state.active[key], %Activation{token: token, timer: timer})
+
         case maybe_dispatch(state, call) do
-          :pending ->
-            {:ok, put_in(state.active[key], %Activation{token: token, timer: timer})}
+          {:ok, :pending} ->
+            {:ok, state}
 
           # The worker records a returned outcome with its own epoch, before
           # it handles a deadline message that may already be queued.
-          {:outcome, outcome, deps} ->
-            state = put_in(state.active[key], %Activation{token: token, timer: timer})
-            append(state, [Record.result(call.segment, key, outcome, deps)])
+          {:ok, record} ->
+            append(state, [record])
 
           {:no_handler, _name} = reason ->
             fail(state, reason)
@@ -628,8 +539,11 @@ defmodule Sturdy.Worker do
 
   defp maybe_dispatch(%{handler: nil}, %{kind: :call, name: name}), do: {:no_handler, name}
 
-  defp maybe_dispatch(state, %{kind: :call} = call), do: dispatch(state, call)
-  defp maybe_dispatch(_state, _call), do: :pending
+  defp maybe_dispatch(%{handler: {module, config}}, %{kind: :call} = call) do
+    Callback.invoke(fn -> Record.dispatch_result(call, module.dispatch(call, config)) end)
+  end
+
+  defp maybe_dispatch(_state, _call), do: {:ok, :pending}
 
   defp arm(_key, _token, nil, _now), do: nil
 
