@@ -273,8 +273,9 @@ defmodule SturdyPlaygroundWeb.PlaygroundLive do
         preview = socket.assigns.preview
 
         preview =
-          if preview && List.last(preview.report.segments).recorded.count == length(run.records),
-            do: preview
+          if preview &&
+               Sturdy.Preview.current(preview.report).recorded.count == length(run.records),
+             do: preview
 
         assign(socket,
           runs: Runs.list(),

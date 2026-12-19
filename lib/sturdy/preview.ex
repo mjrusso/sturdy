@@ -7,11 +7,10 @@ defmodule Sturdy.Preview do
   `Sturdy.Runtime.Process`.
 
   `run_id` identifies the run and `program_version` names the replacement.
-  `current` is the segment number when the preview read the journal.
   `segments` lists the `Sturdy.Preview.Segment` reports in order, with the
   current segment last. The `store`, `cursor`, and `selection` fields are internal.
 
-  Review the last report in `segments` before choosing when to apply
+  Review the report from `current/1` before choosing when to apply
   the change. `Sturdy.commit_edit/1` selects the replacement for the
   current segment. `Sturdy.select_next_version/1` schedules the change
   for the next segment.
@@ -62,7 +61,6 @@ defmodule Sturdy.Preview do
   @type t :: %__MODULE__{
           run_id: term(),
           program_version: String.t(),
-          current: pos_integer(),
           segments: [Segment.t(), ...],
           diverges_at: pos_integer() | nil,
           unknown_at: pos_integer() | nil,
@@ -71,18 +69,9 @@ defmodule Sturdy.Preview do
           selection: term()
         }
 
+  @enforce_keys [:run_id, :program_version, :store, :cursor, :selection, :segments]
   @derive {Inspect, except: [:store, :cursor, :selection]}
-  defstruct [
-    :run_id,
-    :program_version,
-    :current,
-    :store,
-    :cursor,
-    :selection,
-    segments: [],
-    diverges_at: nil,
-    unknown_at: nil
-  ]
+  defstruct @enforce_keys ++ [diverges_at: nil, unknown_at: nil]
 
   @type failure ::
           :timeout
@@ -100,6 +89,13 @@ defmodule Sturdy.Preview do
 
   @type result :: {:ok, t()} | error()
   @type segment_result :: {:ok, Segment.t()} | error()
+
+  @doc """
+  Returns the report for the segment that was current when the preview
+  read the journal. Its number is `current(preview).recorded.segment`.
+  """
+  @spec current(t()) :: Segment.t()
+  def current(%__MODULE__{segments: segments}), do: List.last(segments)
 
   @doc false
   @spec run(keyword(), keyword()) :: result()
@@ -124,7 +120,6 @@ defmodule Sturdy.Preview do
        %__MODULE__{
          run_id: options.run_id,
          program_version: options.program_version,
-         current: current.segment,
          segments: reports,
          diverges_at: first_segment(reports, :different),
          unknown_at: first_segment(reports, :unknown),

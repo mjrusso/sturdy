@@ -143,7 +143,8 @@ end
 
 options = Keyword.merge(options, entry: {FixedPurchase, :run}, program_version: "v2")
 
-{:ok, %{segments: [current]} = preview} = Sturdy.preview(options)
+{:ok, preview} = Sturdy.preview(options)
+current = Sturdy.Preview.current(preview)
 {:returned, "notebook at $12: approved"} = current.outcome
 [] = current.new_calls
 IO.inspect(current.outcome, label: "outcome")
@@ -467,8 +468,8 @@ segment](#change-the-code-for-the-next-segment).
    journal snapshot, skips handler dispatch, and stops each branch at its
    first unresolved call. Direct I/O in a Process runtime program can
    still have side effects during the preview.
-3. **Review the result.** `preview.segments` ends with the report for the
-   current segment. Check its `outcome` for a return, a failure,
+3. **Review the result.** `Sturdy.Preview.current(preview)` returns the
+   current segment's report. Check its `outcome` for a return, a failure,
    `{:continued, state}`, or `{:waiting, calls}`. Use `reused` and `new_calls`
    to see which outcomes carried over and which requests are new. The
    `steps` field shows where each branch makes calls and starts
@@ -552,8 +553,8 @@ The preview uses the current segment's input. Check that the replacement
 also accepts the state the current code may pass to `continue_as_new/1`.
 
 ```elixir
-{:ok, %{segments: [current]} = preview} = Sturdy.preview(options_for_v2)
-{:waiting, _calls} = current.outcome
+{:ok, preview} = Sturdy.preview(options_for_v2)
+{:waiting, _calls} = Sturdy.Preview.current(preview).outcome
 :ok = Sturdy.select_next_version(preview)
 ```
 

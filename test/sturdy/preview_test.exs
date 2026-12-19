@@ -1,6 +1,8 @@
 defmodule Sturdy.PreviewTest do
   use ExUnit.Case, async: true
 
+  import Sturdy.Preview, only: [current: 1]
+
   alias Sturdy.JournalRecords, as: Records
   alias Sturdy.Preview
   alias Sturdy.Programs
@@ -1020,8 +1022,6 @@ defmodule Sturdy.PreviewTest do
   end
 
   defp input, do: %{test: Sturdy.TestProcess.name(), timeout: "infinity"}
-
-  defp current(%Preview{segments: segments}), do: List.last(segments)
 
   defp agents(calls), do: calls |> Enum.map(& &1.args["agent"]) |> Enum.sort()
 

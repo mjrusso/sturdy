@@ -94,12 +94,12 @@ defmodule ApprovalExample do
     require_quote!(journal)
 
     with_version("v2", fn options ->
-      with {:ok, %{segments: [current]} = preview} <- Sturdy.preview(options),
+      with {:ok, preview} <- Sturdy.preview(options),
            %{
              outcome:
                {:waiting, [%Sturdy.Call{kind: :next_signal, args: %{"topic" => "approval"}}]},
              new_calls: []
-           } <- current,
+           } <- Sturdy.Preview.current(preview),
            :ok <- Sturdy.commit_edit(preview) do
         IO.puts("Committed v2. Run approve with the same data directory.")
       else

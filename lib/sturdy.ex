@@ -246,9 +246,9 @@ defmodule Sturdy do
   if its journal cursor still matches the journal head. It cancels a
   version selected with `select_next_version/1`.
 
-  Review the last report in `preview.segments` first. You can commit
-  even if the preview raised or crashed. Give each version of the code
-  an immutable label.
+  Check `Sturdy.Preview.current(preview).outcome` before you commit.
+  You can commit even if the preview raised or crashed. Give each version
+  of the code an immutable label.
 
   Stop the run's worker before calling this. The commit fences journal writes
   from earlier claims. An earlier worker reports `:fenced` and stops when it

@@ -217,14 +217,14 @@ defmodule SturdyPlaygroundWeb.SegmentComponents do
   attr :editable, :boolean, required: true
 
   def preview_summary(assigns) do
-    assigns = assign(assigns, current: List.last(assigns.preview.report.segments))
+    assigns = assign(assigns, current: Sturdy.Preview.current(assigns.preview.report))
 
     ~H"""
     <div class="rounded-lg border border-violet-200 bg-violet-50 p-3 text-sm space-y-2">
       <div class="flex items-center gap-2">
         <h3 class="font-medium text-violet-950">Preview of {@preview.version.label}</h3>
         <span class="text-violet-800">
-          {segment_range(@preview.report)}
+          {segment_range(@preview.report.segments, @current.recorded.segment)}
         </span>
         <div class="flex-1" />
         <button phx-click="clear_preview" class="text-xs text-violet-700 hover:underline">
@@ -298,9 +298,9 @@ defmodule SturdyPlaygroundWeb.SegmentComponents do
 
   defp error_text({:error, reason}), do: inspect(reason)
 
-  defp segment_range(%{segments: [_], current: n}), do: "Segment #{n}"
+  defp segment_range([_], n), do: "Segment #{n}"
 
-  defp segment_range(%{segments: [first | _], current: n}),
+  defp segment_range([first | _], n),
     do: "Segments #{first.recorded.segment}–#{n}"
 
   defp dot_class(:ok), do: "bg-emerald-500"

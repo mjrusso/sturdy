@@ -302,7 +302,8 @@ defmodule Sturdy.SegmentTest do
     test "each round shows the new request and the original request it replaced",
          ctx do
       assert {:ok, preview} = preview(ctx, :strict_rounds)
-      assert %{current: 3, unknown_at: 1, diverges_at: nil} = preview
+      assert %{unknown_at: 1, diverges_at: nil} = preview
+      assert %{recorded: %{segment: 3}, ending: :current} = Sturdy.Preview.current(preview)
 
       for {report, round} <- Enum.zip(preview.segments, 1..3) do
         assert %{recorded: %{segment: ^round}, reused: []} = report

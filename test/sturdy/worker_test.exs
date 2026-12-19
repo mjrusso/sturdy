@@ -1134,7 +1134,7 @@ defmodule Sturdy.WorkerTest do
           program_version: "v1"
         )
 
-      assert [previewed] = List.last(preview.segments).new_calls
+      assert [previewed] = Sturdy.Preview.current(preview).new_calls
 
       assert_receive {:sturdy, _, _, {:waiting, [_]}}
       {:ok, %{segments: [segment]}} = Sturdy.preview(resume_options(ctx, {Programs, :chain}))

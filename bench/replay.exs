@@ -54,9 +54,11 @@ defmodule ReplayBench do
   end
 
   defp preview(opts, range, count) do
-    {:ok, %{segments: reports, diverges_at: nil, unknown_at: nil}} = Sturdy.preview(opts, range)
+    {:ok, %{segments: reports, diverges_at: nil, unknown_at: nil} = preview} =
+      Sturdy.preview(opts, range)
+
     ^count = length(reports)
-    {:waiting, [_]} = List.last(reports).outcome
+    {:waiting, [_]} = Sturdy.Preview.current(preview).outcome
   end
 
   defp median(fun) do

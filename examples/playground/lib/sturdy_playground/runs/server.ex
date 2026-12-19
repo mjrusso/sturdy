@@ -106,7 +106,9 @@ defmodule SturdyPlayground.Runs.Server do
       case Sturdy.commit_edit(preview) do
         :ok ->
           state = log(state, "Committed #{version.label} as an edit")
-          {:reply, :ok, start_worker(state, version, List.last(preview.segments).recorded.input)}
+
+          {:reply, :ok,
+           start_worker(state, version, Sturdy.Preview.current(preview).recorded.input)}
 
         {:error, reason} ->
           state = log(state, "Edit failed: #{inspect(reason)}")
