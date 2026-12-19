@@ -29,7 +29,7 @@ defmodule Sturdy.Branches do
   defp register_call(branches, branch, name, args, current) do
     fingerprint = Key.fingerprint(name, args)
     n = Map.get(current.counts, fingerprint, 0)
-    deps = current.deps |> MapSet.to_list() |> Enum.sort()
+    {key, deps} = Key.key_and_deps(branch, fingerprint, current.deps, n)
 
     current = %{
       current
@@ -37,8 +37,7 @@ defmodule Sturdy.Branches do
         position: current.position + 1
     }
 
-    {:ok, Key.key(branch, fingerprint, deps, n), current.position - 1, deps,
-     %{branches | branch => current}}
+    {:ok, key, current.position - 1, deps, %{branches | branch => current}}
   end
 
   @spec received(t(), Key.branch(), [String.t()]) :: t()

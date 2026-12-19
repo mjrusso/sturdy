@@ -155,7 +155,7 @@ defmodule Sturdy.PreviewTest do
   end
 
   test "an interrupted clock read reuses its recorded timestamp", ctx do
-    key = Sturdy.Key.key([], Sturdy.Key.fingerprint("sturdy.now", %{}), [], 0)
+    key = Records.key("sturdy.now", %{})
 
     call = Records.call(key, "sturdy.now", %{}, %{"at" => 123})
 
@@ -181,12 +181,7 @@ defmodule Sturdy.PreviewTest do
 
   test "a suspended wait can take a buffered signal in a preview", ctx do
     key =
-      Sturdy.Key.key(
-        [],
-        Sturdy.Key.fingerprint("sturdy.next_signal", %{"topic" => "approval"}),
-        [],
-        0
-      )
+      Records.key("sturdy.next_signal", %{"topic" => "approval"})
 
     wait = Records.call(key, "sturdy.next_signal", %{"topic" => "approval"})
 
@@ -252,7 +247,7 @@ defmodule Sturdy.PreviewTest do
 
   test "a result recorded before its call identifies the reused request", ctx do
     args = %{"label" => "first"}
-    key = Sturdy.Key.key([], Sturdy.Key.fingerprint("question", args), [], 0)
+    key = Records.key("question", args)
     result = Sturdy.Journal.Record.result(1, key, {:ok, "early"}, [])
     {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, [result], nil)
 
@@ -275,7 +270,7 @@ defmodule Sturdy.PreviewTest do
   end
 
   test "replay replies to the requesting branch and preserves the stored call", ctx do
-    key = Sturdy.Key.key([], Sturdy.Key.fingerprint("question", %{}), [], 0)
+    key = Records.key("question", %{})
     call = Records.call(key, "question", %{}, %{"branch" => [[0, 1]]})
     result = Sturdy.Journal.Record.result(1, key, {:ok, "saved"}, [])
     {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, [call, result], nil)
@@ -316,7 +311,7 @@ defmodule Sturdy.PreviewTest do
 
   test "both replay paths reject changes to a recorded exclusive resource", ctx do
     branch = [[0, 0]]
-    key = Sturdy.Key.key(branch, Sturdy.Key.fingerprint("prompt", %{}), [], 0)
+    key = Records.key("prompt", %{}, branch: branch)
 
     call = %{
       "type" => "call",
@@ -479,8 +474,7 @@ defmodule Sturdy.PreviewTest do
 
       # A wait the edited code recorded at the start of the main branch,
       # after the items' calls, and a signal for it and for each item.
-      fingerprint = Sturdy.Key.fingerprint("sturdy.next_signal", %{"topic" => "go"})
-      key = Sturdy.Key.key([], fingerprint, [], 0)
+      key = Records.key("sturdy.next_signal", %{"topic" => "go"})
       wait = Records.call(key, "sturdy.next_signal", %{"topic" => "go"})
       {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, [wait], nil)
       for _ <- 1..4, do: :ok = Sturdy.signal(ctx.store, ctx.id, "go", "go")

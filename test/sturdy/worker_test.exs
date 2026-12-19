@@ -122,7 +122,7 @@ defmodule Sturdy.WorkerTest do
   describe "a worker that stops while a turn is running" do
     test "an overdue handler call times out without being dispatched again", ctx do
       args = %{"agent" => "a"}
-      key = Sturdy.Key.key([], Sturdy.Key.fingerprint("prompt", args), [], 0)
+      key = Records.key("prompt", args)
 
       append(ctx, [
         %{
@@ -219,7 +219,7 @@ defmodule Sturdy.WorkerTest do
 
   test "a completion committed after startup is reused without redispatch", ctx do
     args = %{"agent" => "a"}
-    key = Sturdy.Key.key([], Sturdy.Key.fingerprint("prompt", args), [], 0)
+    key = Records.key("prompt", args)
     append(ctx, [Records.call(key, "prompt", args)])
 
     start(ctx, :gated_call, %{},
@@ -295,7 +295,7 @@ defmodule Sturdy.WorkerTest do
 
   test "a timed call missing its timestamp fails journal loading", ctx do
     args = %{"agent" => "a"}
-    key = Sturdy.Key.key([], Sturdy.Key.fingerprint("prompt", args), [], 0)
+    key = Records.key("prompt", args)
 
     call = Records.call(key, "prompt", args, %{"timeout" => 50})
     append(ctx, [Map.delete(call, "at")])
@@ -658,7 +658,7 @@ defmodule Sturdy.WorkerTest do
             {[[0, 1]], "prompt", ["dep"], 1, nil, "recorded prompt", []}
           ],
           fn {branch, name, deps, position, exclusive, value, ids} ->
-            key = Sturdy.Key.key(branch, Sturdy.Key.fingerprint(name, %{}), deps, 0)
+            key = Records.key(name, %{}, branch: branch, deps: deps)
 
             [
               %{
@@ -1433,8 +1433,7 @@ defmodule Sturdy.WorkerTest do
   end
 
   defp wait_key(n) do
-    fingerprint = Sturdy.Key.fingerprint("sturdy.next_signal", %{"topic" => "approval"})
-    Sturdy.Key.key([], fingerprint, [], n)
+    Records.key("sturdy.next_signal", %{"topic" => "approval"}, n: n)
   end
 
   defp append(ctx, records), do: {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, records, nil)

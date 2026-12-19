@@ -55,17 +55,21 @@ defmodule Sturdy.Key do
   end
 
   @doc false
-  @spec key(branch(), String.t(), [String.t()], non_neg_integer()) :: String.t()
-  def key(branch, fingerprint, deps, n) do
+  @spec key_and_deps(branch(), String.t(), MapSet.t(String.t()), non_neg_integer()) ::
+          {String.t(), [String.t()]}
+  def key_and_deps(branch, fingerprint, deps, n) do
+    deps = deps |> MapSet.to_list() |> Enum.sort()
+
     parts = %{
       "v" => @version,
       "branch" => branch,
       "fingerprint" => fingerprint,
-      "deps" => deps |> Enum.uniq() |> Enum.sort(),
+      "deps" => deps,
       "n" => n
     }
 
-    "#{@version}." <> Base.url_encode64(sha256(encode(parts)), padding: false)
+    key = "#{@version}." <> Base.url_encode64(sha256(encode(parts)), padding: false)
+    {key, deps}
   end
 
   # Returns `value` after a round trip through canonical JSON, so the first

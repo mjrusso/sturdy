@@ -711,7 +711,9 @@ store. Each run stops at a signal wait after a series of completed calls.
 Recovery includes starting a worker, replaying to the wait, and stopping
 the worker. The previews cover the current segment or the whole run.
 
-The last three cases split 1,000 calls across 1, 10, and 100 segments.
+The first five cases use independent calls, including 1,000 calls split
+across 1, 10, and 100 segments. In the last case, each of 250 calls adds
+a dependency ID to the keys of all later calls.
 The worker reads the full journal but replays only the last segment.
 Each time is the median of 11 runs after one warm-up. Setup time is excluded.
 

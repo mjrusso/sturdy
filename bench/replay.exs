@@ -4,7 +4,8 @@ defmodule ReplayBench do
 
   @behaviour Sturdy.Handler
   @impl true
-  def dispatch(_call, _config), do: {:ok, 1}
+  def dispatch(_call, :independent), do: {:ok, 1}
+  def dispatch(call, :dependent), do: {:ok, 1, deps: [call.key]}
 
   def run(%{"segments" => left, "calls" => calls} = input) do
     Enum.each(1..calls, fn i -> {:ok, 1} = Program.call("work", %{"i" => i}) end)
@@ -16,7 +17,7 @@ defmodule ReplayBench do
     end
   end
 
-  def measure(segments, calls) do
+  def measure(segments, calls, mode) do
     {:ok, store} = Memory.start_link()
 
     opts = [
@@ -27,7 +28,7 @@ defmodule ReplayBench do
     ]
 
     input = %{"segments" => segments, "calls" => calls}
-    stop_at_wait(opts ++ [input: input, handler: {__MODULE__, nil}])
+    stop_at_wait(opts ++ [input: input, handler: {__MODULE__, mode}])
 
     recovery = median(fn -> stop_at_wait(opts) end)
     current = median(fn -> preview(opts, [], 1) end)
@@ -69,5 +70,8 @@ IO.puts("Median of 11 samples in microseconds (Memory store)")
 IO.puts("segments  calls/segment   recovery  preview current  preview all")
 
 for {segments, calls} <- [{1, 10}, {1, 100}, {1, 1000}, {10, 100}, {100, 10}] do
-  ReplayBench.measure(segments, calls)
+  ReplayBench.measure(segments, calls, :independent)
 end
+
+IO.puts("Each call adds one dependency ID")
+ReplayBench.measure(1, 250, :dependent)

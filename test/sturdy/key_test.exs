@@ -8,7 +8,10 @@ defmodule Sturdy.KeyTest do
     fingerprint = Key.fingerprint("prompt", %{"agent" => "reviewer", "message" => "Review it"})
     assert fingerprint == "38e86f3fbb577ecc5195497105efeb870c34cc4943b13c946863422abd86b6e3"
 
-    assert Key.key([[0, 2]], fingerprint, ["turn-b", "turn-a"], 1) ==
+    {key, deps} = Key.key_and_deps([[0, 2]], fingerprint, MapSet.new(["turn-b", "turn-a"]), 1)
+    assert deps == ["turn-a", "turn-b"]
+
+    assert key ==
              "1.HwVQS7Y2mJE5uX4MUFbKNRU5LRpPxLtlDjq_o2AlBZY"
   end
 
