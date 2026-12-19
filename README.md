@@ -6,10 +6,13 @@ Sturdy is a durable execution library for Elixir. A program can wait
 days for approval, survive a deploy, and resume with the same input and
 recorded results. You can fix a failed run or change the code while it waits.
 
-Your application stores a journal of calls, outcomes, signals, and clock
-readings. On restart, Sturdy runs the program from the top and reuses
-recorded outcomes for matching calls. For example, if a deploy interrupts
-a report, the program can rebuild it from the data it already fetched.
+Sturdy runs inside your Elixir application. Your application starts
+workers, handles external calls, and provides storage for a journal.
+Sturdy records calls, outcomes, and signals in the journal. It doesn't
+save the call stack or local variables. When you restart a worker, it
+runs the program from the top and reuses recorded outcomes for matching
+calls. For example, if a deploy interrupts a report, the program can
+rebuild it from the data it already fetched.
 
 When you [preview an edit](#preview-and-apply-an-edit), Sturdy runs the
 new code against a copy of the journal. If a call needs a new result,
@@ -18,9 +21,8 @@ the preview reports the call without dispatching it.
 Write the program as an Elixir function using `Sturdy.Program`. Run it
 in your BEAM for trusted code. For untrusted code, use a
 [Kettlecorn sandbox](#run-a-program-in-a-kettlecorn-sandbox).
-Your application starts workers and handles external
-calls. Sturdy may dispatch a call again if its outcome is missing. Use
-an idempotency key for work with side effects.
+Sturdy may dispatch a call again if its outcome is missing. Use an
+idempotency key for work with side effects.
 
 The [quickstart](#quickstart) fixes a failed purchase run in one script.
 The [approval example][approval-example] persists an edit in [Slap][slap] and
@@ -80,10 +82,13 @@ end
 
 ### Start the worker and send approval
 
-The worker runs `Purchase.run/1` and writes to the journal in
-`Sturdy.Store.Memory`. When the worker reports that the program is waiting,
-the script sends an approval signal. The program then raises because
-`<>` expects a string and the price is an integer.
+A run can outlive its worker. Here the worker runs `Purchase.run/1` and
+records what happens in `Sturdy.Store.Memory`. If the worker stops,
+another worker can resume the same run using that journal.
+
+When the worker reports that the program is waiting, the script sends
+an approval signal. The program then raises because `<>` expects a string
+and the price is an integer.
 
 ```elixir
 next_event = fn worker ->
@@ -198,6 +203,19 @@ signals with `Sturdy.Program.next_signal/2`.
 A **worker** starts the program and records what happens. Each pass
 through the program is an **attempt**. Running the program again against
 its journal is **replay**. One run can span several attempts and workers.
+
+In the quickstart, changing how the program formats the price leaves
+the quote request unchanged, so Sturdy reuses the recorded price. If
+you edit the code to request a quote for `"pencil"` instead of
+`"notebook"`, the arguments change and the handler gets a new request.
+
+The approval wait still matches, so Sturdy reuses the original approval.
+If each item needs its own approval, include the item in the signal topic
+both when the program waits and when your application sends the signal.
+Give each new approval a distinct signal ID, even if the topic changes.
+Reuse that ID only when retrying the same approval.
+See [Keep call identities stable](#keep-call-identities-stable) for the
+full matching rules.
 
 A long-running program can end a **segment** with
 `Sturdy.Program.continue_as_new/1`. The next segment starts the program
@@ -320,14 +338,65 @@ It runs in the worker process. Return an outcome if it's ready. For slow
 work, start the work in another process, return `:pending`, and record the
 outcome later with `Sturdy.complete/3`.
 
-Unfinished calls can be dispatched again. For services that deduplicate
-requests, build an idempotency key from `call.run_id`, `call.segment`, and
-`call.key`. A call key is unique only within a segment, and a program that
-continues as new can make the same request in each segment.
+A worker can stop after a payment succeeds but before it records the
+result. On restart, Sturdy may request the payment again. Send the same
+idempotency key with each attempt so the payment service can recognize
+the retry and avoid charging the customer twice.
+
+For repeated dispatches of the same call, build the key from
+`call.run_id`, `call.segment`, and `call.key`. A call key is unique only
+within a segment. If the program retries a payment with a new call,
+[use the payment ID instead](#retry-a-failed-call).
+
 Use `Sturdy.put_data/2` to save a job ID learned during dispatch so the
 handler can recover that job from `call.data` on redispatch. See the example
 in [`Sturdy.Handler`][handler-api] for both techniques and the optional
 `prepare/2` callback.
+
+Stopping a worker, timing out a call, or editing the program to remove
+the call doesn't cancel work the handler already started. If you need
+to cancel a job, use the job service's cancellation API.
+
+### Retry a failed call
+
+When a handler returns `{:error, reason}`, Sturdy records that outcome.
+Restarting the worker replays the error. To try again, have the program
+make another call. If the handler raises an exception, the worker stops
+and reports the failure to its owner.
+
+This program tries a payment up to three times. It retries only when
+the service is unavailable, waiting one second before the second attempt
+and two seconds before the third.
+
+```elixir
+defmodule Payment do
+  import Sturdy.Program
+
+  def run(payment), do: charge(payment, [1_000, 2_000])
+
+  defp charge(payment, delays) do
+    case call("charge", payment) do
+      {:ok, receipt} ->
+        %{"receipt" => receipt}
+
+      {:error, "unavailable"} when delays != [] ->
+        [delay | rest] = delays
+        sleep(delay)
+        charge(payment, rest)
+
+      {:error, reason} ->
+        %{"error" => reason}
+    end
+  end
+end
+```
+
+The journal records each call and sleep. If the worker stops during a
+sleep, the next worker waits only for the time remaining.
+
+Each retry gets a new call key. To charge the customer only once, include
+a stable payment ID in `payment` and have the handler use it as the
+payment service's idempotency key for all three attempts.
 
 ### Send values and inspect the journal
 
@@ -372,7 +441,7 @@ starting a supervised worker.
 | `{:continued, segment, state}` | The program called `continue_as_new/1`, and the run started `segment` with `state`. The worker keeps running unless `{:next_version, version}` follows. |
 | `{:next_version, version}` | Another version was selected for the segment that just started. Start a worker with that version. |
 | `{:returned, value}` | The run has a recorded return value. |
-| `{:failed, reason}` | The worker encountered a failure. |
+| `{:failed, reason}` | Check `reason` before restarting the worker. |
 | `:fenced` | A later claim or edit took over the run. |
 
 The worker exits after `{:next_version, version}`, a return, a failure, or
@@ -392,7 +461,10 @@ Code.require_file("test/support/store_contract.ex", Mix.Project.deps_paths().stu
 ```
 
 Every store must check the program selection generation in `claim/3`,
-including stores without edit support. See `Sturdy.Store.selection_generation/1`.
+even if it doesn't support edits. This count changes when a run starts,
+an edit commits, or a new segment begins. Checking it prevents a worker
+from taking over with an outdated input or version. Use
+`Sturdy.Store.selection_generation/1` to compute it.
 
 Call `Sturdy.StoreContract.check(store, run_id)` with an empty journal to
 test claims and appends. The check also exercises edits when the store
@@ -400,32 +472,56 @@ implements `commit_edit/4`.
 
 ## Resume a run
 
-Before starting a worker, save the run ID, initial input, program version,
-and handler and runtime configuration. Once the worker records the input
-and version, the journal supplies both on recovery.
-Keep the code for each version available by label as long as an unfinished
-run might need it.
+Before starting the first worker, save the run ID, initial input,
+program version, and handler and runtime configuration. Keep the code
+for each version available as long as an unfinished run might need it.
 
-To resume, read `journal.program_version` with
-`Sturdy.journal(store, run_id)`. Start a worker with the entry point and
-runtime for that version, the same run ID, and the saved configuration.
-If `journal.input` is `:unrecorded`, the first worker hasn't saved the
-input yet. Supply the original `input:` and use the initial version if
-`journal.program_version` is `nil`.
+Suppose the quickstart's worker stopped and you don't know whether the
+edit took effect. While the in-memory store is still running, read its
+journal to find the saved result or the version to resume. This example
+uses the quickstart's `store` and its `Purchase`, `FixedPurchase`, and
+`Shop` modules.
 
-Otherwise, omit `input:`. During the first segment, the worker reports
-`{:failed, {:input_mismatch, supplied, recorded}}` if the supplied input
-differs from the recorded input. Later segments use the state passed to
-`continue_as_new/1` and ignore `input:`.
+```elixir
+run_id = "purchase-1"
+entries = %{"v1" => {Purchase, :run}, "v2" => {FixedPurchase, :run}}
+{:ok, journal} = Sturdy.journal(store, run_id)
 
-If an edit changes the selection before the worker starts, it can report
+case journal.ended do
+  {:returned, value} ->
+    IO.puts(value)
+
+  nil ->
+    version = journal.program_version || "v1"
+
+    options = [
+      run_id: run_id,
+      store: store,
+      entry: Map.fetch!(entries, version),
+      program_version: version,
+      handler: {Shop, nil}
+    ]
+
+    input = if journal.input == :unrecorded, do: [input: "notebook"], else: []
+    Sturdy.Worker.start_link(input ++ options)
+end
+```
+
+If the first worker stopped before recording the version or input, use
+the original values for whichever is missing. An unfinished first segment
+rejects a different input with
+`{:failed, {:input_mismatch, supplied, recorded}}`. Later segments use
+the state passed to `continue_as_new/1` and ignore `input:`.
+
+If an edit changes the selected version between the journal read and
+worker startup, the worker can report
 `{:failed, {:program_version_mismatch, supplied, selected}}`. Read the
 journal again before retrying.
 
-If the run already returned, the worker reports the stored result. Use a
-new run ID to run the program again from an empty journal.
+A worker started for a completed run reports the stored result. Use a
+new run ID to start over.
 
-### Schedule stopped workers under a supervisor
+### Resume a supervised worker after a long wait
 
 A run that waits for days doesn't need a running worker. Your application
 can stop the worker while the run waits and start a new one when an outcome
@@ -468,22 +564,23 @@ segment](#change-the-code-for-the-next-segment).
    journal snapshot, skips handler dispatch, and stops each branch at its
    first unresolved call. Direct I/O in a Process runtime program can
    still have side effects during the preview.
-3. **Review the result.** `Sturdy.Preview.current(preview)` returns the
-   current segment's report. Check its `outcome` for a return, a failure,
-   `{:continued, state}`, or `{:waiting, calls}`. Use `reused` and `new_calls`
-   to see which outcomes carried over and which requests are new. The
-   `steps` field shows where each branch makes calls and starts
-   `parallel_map` branches. A live worker can go further than the preview
-   when a new outcome arrives or a deadline passes. See
-   [`Sturdy.Preview`][preview-api].
+3. **Review the result.** `{:ok, preview}` means Sturdy produced a report.
+   The replacement program may have raised an exception or stopped at a
+   call that needs a result. Check `Sturdy.Preview.current(preview).outcome`
+   before committing. Use `reused` and `new_calls` to see which outcomes
+   carried over and which requests are new. The `steps` field shows
+   where each branch makes calls and starts `parallel_map` branches.
+   A live worker can go further than the preview when a new outcome
+   arrives or a deadline passes. See [`Sturdy.Preview`][preview-api].
 4. **Commit the preview.** `Sturdy.commit_edit/1` accepts any preview
    outcome. The store checks the journal cursor, selects the new version,
    and fences earlier workers in one operation. If the journal has changed,
    the commit returns `{:error, :stale_preview}`. Preview again and review
    the new result before retrying.
 5. **Resume the run.** Start a worker with the code and runtime settings
-   you previewed. If a later edit selected a different version,
-   resume with the version in the journal.
+   you previewed. If the journal has no recorded input, pass the same
+   input you used for the preview. If a later edit selected a different
+   version, resume with the version in the journal.
 
 ### Keep call identities stable
 
@@ -558,9 +655,10 @@ also accepts the state the current code may pass to `continue_as_new/1`.
 :ok = Sturdy.select_next_version(preview)
 ```
 
-If another selection or edit took effect after the preview, the request
-returns `{:error, :stale_selection}`. If the run moved to the next segment,
-it returns `{:error, :segment_ended}`. Preview again in either case.
+If a worker recorded the initial input or another selection or edit took
+effect after the preview, the request returns `{:error, :stale_selection}`.
+If the run moved to the next segment, it returns `{:error, :segment_ended}`.
+Preview again in either case.
 After a storage error, you can safely retry with the same preview.
 
 Read `Sturdy.Journal.next_version(journal)` to see which version would
@@ -583,6 +681,10 @@ worker, journal store, and handler stay in the host. With Kettlecorn:
 - Each version compiles into its own bundle, so every version can use the
   same module name. With the Process runtime, versions loaded into the same
   BEAM need different module names.
+
+A sandboxed program can still request work through `Sturdy.Program.call/3`.
+Your handler decides which operations the program may perform. Check the
+call name and arguments before dispatching external work.
 
 Add `{:kettlecorn, "~> 0.4.0"}` to the host project's dependencies, run
 `mix deps.get`, then run `mix kettlecorn.install`. Suppose `program.ex`

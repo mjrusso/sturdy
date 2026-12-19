@@ -37,8 +37,8 @@ defmodule SturdyPlaygroundWeb.RecordsComponents do
     ~H"""
     <div class="rounded-lg border border-stone-200 bg-white">
       <p class="border-b border-stone-200 px-3 py-2 text-xs text-stone-600">
-        Every record stored for this run, in store order. Sturdy decides which wait
-        takes a signal, and whether a signal or a timeout comes first, from this order.
+        Records appear in the order the store saved them. That order determines
+        which wait receives a signal and whether the signal or the timeout wins.
         Select a call or one of its outcomes to see the call details.
       </p>
       <ol class="divide-y divide-stone-100 text-xs">

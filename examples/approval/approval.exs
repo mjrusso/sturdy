@@ -105,7 +105,7 @@ defmodule ApprovalExample do
       else
         %Sturdy.Preview.Segment{} = current ->
           Mix.raise(
-            "Expected the preview to wait on the recorded approval signal with no new calls. " <>
+            "Expected the preview to reach the existing approval wait without making new calls. " <>
               "Got #{inspect(current.outcome)} with #{length(current.new_calls)} new calls."
           )
 
@@ -145,7 +145,7 @@ defmodule ApprovalExample do
       {:sturdy, ^worker, @run, reason} ->
         Mix.raise("Approval run ended with #{inspect(reason)}")
     after
-      30_000 -> Mix.raise("Timed out waiting for the quote.")
+      30_000 -> Mix.raise("Timed out before the program asked for approval.")
     end
   end
 

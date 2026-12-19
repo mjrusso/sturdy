@@ -55,9 +55,9 @@ write invalidates the preview, and a committed edit fences earlier workers.
 
 ## Check an edited guest program
 
-The `check` command inspects the call report without opening a journal or
-running the guest. Replace `Program.now/0` with a direct clock read in a copy
-of the source:
+The `check` command compiles the guest program and checks its calls without
+opening a journal or invoking `Approval.run/1`. Replace `Program.now/0` with
+a direct clock read in a copy of the source:
 
 ```sh
 edited="$(mktemp -d)/approval.ex"

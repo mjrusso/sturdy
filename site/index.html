@@ -83,11 +83,13 @@
       </p>
 
       <p>
-        Your application stores a journal of calls, outcomes, signals,
-        and clock readings. On restart, Sturdy runs the program from the
-        top and reuses recorded outcomes for matching calls. If a deploy
-        interrupts a report, the program can rebuild it from the data it
-        already fetched.
+        Sturdy runs inside your Elixir application. Your application
+        starts a worker to run the program and provides storage for a
+        journal. The worker records calls and their results in the journal
+        alongside signals from your application. If the worker stops, a
+        new worker can run the program from the top and reuse recorded
+        results for matching calls. If a deploy interrupts a report, the
+        program can rebuild it from the data it already fetched.
       </p>
 
       <p>
@@ -108,9 +110,11 @@
       </p>
 
       <p>
-        Your application starts workers and handles external calls.
-        Sturdy may dispatch a call again if its outcome is missing.
-        Use an idempotency key for work with side effects.
+        Your application handles external calls, such as emailing the
+        report. A worker can stop after the email goes out but before
+        it records the result. The next worker may ask to send it again.
+        Use the same idempotency key on each attempt so the email service
+        can recognize the retry and avoid sending the report twice.
       </p>
 
       <h2>Getting started</h2>

@@ -251,7 +251,7 @@ defmodule SturdyPlaygroundWeb.PlaygroundLive do
   defp describe_error(:stale_preview), do: "The journal changed after the preview. Preview again."
 
   defp describe_error(:stale_selection),
-    do: "Another selection or edit came first. Preview again."
+    do: "The input or version selection changed. Preview again."
 
   defp describe_error(:segment_ended),
     do: "The segment ended before the selection. Preview again."

@@ -1,7 +1,8 @@
 defmodule Sturdy.Journal do
   @moduledoc """
-  One segment of a run's journal, folded in store order. Get one with
-  `Sturdy.journal/3`, or every segment of a run with `Sturdy.journals/2`.
+  The input, calls, outcomes, and signals for one segment of a run.
+  Sturdy reads the records in the order the store saved them. Use
+  `Sturdy.journal/3` for one segment or `Sturdy.journals/2` for all segments.
 
   Its public fields:
 
@@ -13,11 +14,11 @@ defmodule Sturdy.Journal do
       Each index points to the `start`, `edit`, or `continued` record that
       selected that version. A later edit can replace a version before
       a worker runs it.
-    * `input`: the segment's recorded input, or `:unrecorded` before the
-      first worker starts the run.
+    * `input`: the segment's recorded input, or `:unrecorded` until a
+      worker saves the initial input.
     * `ended`: `{:continued, state}` once the program continued into the
       next segment, `{:returned, value}` once it returned, otherwise `nil`.
-    * `count`: the number of records folded, across all segments. A
+    * `count`: the number of records read, across all segments. A
       journal of the same run with a larger `count` has read more records.
 
   Positions in the journal count from 0 across all segments. Read the

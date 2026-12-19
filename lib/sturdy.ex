@@ -260,9 +260,9 @@ defmodule Sturdy do
   replacement worker with the same build and runtime settings you
   previewed. Sturdy checks the version label against the journal at startup.
 
-  The commit records only the version. If no worker has started the run,
-  the journal has no input yet, so start the first worker with the same
-  `:input` the preview used. Sturdy can't check it.
+  The commit records only the version. If `journal.input` is `:unrecorded`,
+  start the worker with the same `:input` the preview used. Sturdy can't
+  check that the inputs match.
 
   The following errors also return `{:error, reason}`.
 
@@ -298,8 +298,8 @@ defmodule Sturdy do
 
   Returns `:ok` on success or `{:error, reason}` on failure.
 
-    * `:stale_selection` means another selection or edit took effect
-      after the preview. Preview again.
+    * `:stale_selection` means a worker recorded the initial input or
+      another selection or edit took effect after the preview. Preview again.
     * `:segment_ended` means the run moved to another segment. Preview
       that segment before selecting a version.
     * `:same_program_version` means the next segment would already start

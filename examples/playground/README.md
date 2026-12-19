@@ -69,18 +69,21 @@ an edit**. The worker waits five seconds, retries the request, and
 publishes the draft. The tree labels the new calls **retry publish**.
 
 **Change the code at the next segment.** Start a new run with **review**
-and send feedback. Wait until segment 2 asks for review. Load
-**carry feedback** and click **All segments**. That version sends
-the reviewers' feedback with each draft request. In each segment, the
-preview strikes through the recorded draft and puts the new draft request
-under it. The preview stops at that request, so it doesn't reach the
-lints or the wait, and segment 1's ending is unknown. Committing it as an
-edit would draft the current round again. Click **Use from the next
-segment**, then send more feedback. The worker stops at the boundary and
-a new worker runs segment 3 with the new version. Its first draft request
-has an empty feedback list because **review** discarded the earlier
-comments. Send feedback again and inspect the draft request in segment 4.
-Its `feedback` list includes your latest comment.
+and send feedback. Wait until segment 2 asks for review.
+
+1. Load **carry feedback** and click **All segments**. This version sends
+   the reviewers' feedback with each draft request. In both segments, the
+   preview crosses out the recorded draft and shows the new request below
+   it. The preview stops there, before the lints and the review prompt,
+   so it can't tell how segment 1 would end.
+2. Committing an edit would draft the current round again. To finish the
+   round with **review**, click **Use from the next segment** and send
+   more feedback.
+3. A new worker starts segment 3 with **carry feedback**. Inspect its first
+   draft request. The feedback list is empty because **review** discarded
+   the earlier comments.
+4. Send feedback again. The draft request in segment 4 includes your latest
+   comment in `feedback`.
 
 **Replace a call with an edit.** Start a run and wait for the review
 prompt. Load **carry feedback**, click **This segment**, and commit the

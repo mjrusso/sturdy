@@ -34,10 +34,10 @@ defmodule Sturdy.Handler do
   the same request in each segment. Build idempotency keys from
   `call.run_id`, `call.segment`, and `call.key`.
 
-  Save IDs learned during dispatch, such as a job ID, with
-  `Sturdy.put_data/2`. Each data field keeps its first value, so choose the
-  idempotency key in `prepare/2`: every attempt then submits the same job
-  and learns the same ID.
+  Choose an idempotency key in `prepare/2` and reuse it on every dispatch.
+  If the job service returns a job ID, save it with `Sturdy.put_data/2`.
+  Each data field keeps its first value, so the service must return the
+  same job ID for repeated submissions with that key.
 
   A takeover can happen between recording a call and dispatching it, so
   two workers can dispatch the same call. A completion can also arrive
@@ -109,12 +109,12 @@ defmodule Sturdy.Handler do
         {:ok, reply, deps: [turn_id]}
       end
 
-  Once a branch receives the outcome, Sturdy includes those IDs when hashing
-  later call keys and passes them to handlers in `Sturdy.Call.deps`. When an
-  earlier call gets a new outcome with different dependency IDs, such as
-  after an edit, later calls get new keys even if their names and arguments
-  are unchanged. They run again instead of reusing outcomes recorded after
-  the old result.
+  Sturdy includes these IDs in the keys of later calls in the same branch
+  and passes them to handlers in `Sturdy.Call.deps`.
+
+  Suppose an edit changes the first question in a conversation. If the
+  agent returns a different turn ID, the next question gets a new call key
+  even if its wording is unchanged. Sturdy asks the agent again.
 
   Each `Sturdy.Program.parallel_map/2` branch starts with the parent's
   dependency IDs. When the map returns, the parent adds every branch's IDs

@@ -819,7 +819,7 @@ defmodule Sturdy.WorkerTest do
       assert_receive {:sturdy, _, _id, {:returned, ["won", "timeout"]}}
     end
 
-    test "the same, with the timeout record first: the signal stays for the next wait", ctx do
+    test "a timeout recorded first leaves the signal for the next wait", ctx do
       wait = wait_key(0)
       at = System.system_time(:millisecond)
 
