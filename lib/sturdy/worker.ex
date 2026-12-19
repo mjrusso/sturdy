@@ -198,16 +198,8 @@ defmodule Sturdy.Worker do
   def child_spec(options) do
     opts = Options.child_spec!(options)
 
-    key =
-      :erlang.term_to_binary(
-        {opts.store, opts.run_id},
-        [:deterministic]
-      )
-
-    id = :crypto.hash(:sha256, key)
-
     %{
-      id: {__MODULE__, id},
+      id: {__MODULE__, worker_id(opts.store, opts.run_id)},
       start: {__MODULE__, :start_link, [options]},
       restart: :temporary
     }
@@ -230,16 +222,33 @@ defmodule Sturdy.Worker do
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(options) do
     options = Options.worker!(options)
-    name = {:via, Registry, {Sturdy.Registry, {options.store, options.run_id}}}
+    name = {:via, Registry, {Sturdy.Registry, worker_id(options.store, options.run_id)}}
     GenServer.start_link(__MODULE__, options, name: name)
+  end
+
+  defp worker_id(store, run) do
+    :crypto.hash(:sha256, :erlang.term_to_binary({store, run}, [:deterministic]))
   end
 
   @doc false
   def notify(store, run) do
-    for {pid, _value} <- Registry.lookup(Sturdy.Registry, {store, run}),
-        do: send(pid, :sturdy_notify)
-
+    id = worker_id(store, run)
+    notify_local(id)
+    :erpc.multicast(Node.list(:connected), __MODULE__, :notify_local, [id])
     :ok
+  end
+
+  @doc false
+  def notify_local(id) do
+    for {pid, _value} <- local_workers(id), do: send(pid, :sturdy_notify)
+    :ok
+  end
+
+  defp local_workers(id) do
+    Registry.lookup(Sturdy.Registry, id)
+  rescue
+    # The write already committed. The registry can be down during a restart.
+    ArgumentError -> []
   end
 
   @impl true

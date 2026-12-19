@@ -38,7 +38,7 @@ defmodule Sturdy do
   in a run determines its topic and value. Every send without an ID
   records a separate signal.
 
-  A running worker on this or a connected node is notified after the append.
+  After the append, Sturdy tries to notify a worker here or on a connected node.
   Use the same store descriptor on each node. A worker waiting for an
   outside result also checks the journal periodically to recover missed
   notifications.
@@ -102,7 +102,7 @@ defmodule Sturdy do
   Use this when work finishes after `c:Sturdy.Handler.dispatch/2` returns
   `:pending`. Any process can complete the call, even if the worker has
   stopped. Pass the call from `dispatch/2`, a `{:waiting, calls}` event,
-  or a journal read with `journal/3` or `journals/2`. Sturdy notifies
+  or a journal read with `journal/3` or `journals/2`. Sturdy tries to notify
   a running worker.
 
   The first outcome in journal order wins, so a late completion, such as
@@ -278,7 +278,7 @@ defmodule Sturdy do
   @spec commit_edit(Preview.t()) :: :ok | {:error, term()}
   def commit_edit(%Preview{store: store, run_id: run_id} = preview) do
     with :ok <- Store.commit_edit(store, run_id, preview.cursor, preview.program_version),
-         do: notify_workers(store, run_id)
+         do: Worker.notify(store, run_id)
   end
 
   @doc """
@@ -330,12 +330,6 @@ defmodule Sturdy do
 
   defp append_outside(store, run_id, record) do
     with {:ok, nil} <- Store.append(store, run_id, [record], nil),
-         do: notify_workers(store, run_id)
-  end
-
-  defp notify_workers(store, run_id) do
-    Worker.notify(store, run_id)
-    :erpc.multicast(Node.list(:connected), Worker, :notify, [store, run_id])
-    :ok
+         do: Worker.notify(store, run_id)
   end
 end
