@@ -627,6 +627,24 @@ defmodule Sturdy.PreviewTest do
     assert_received {:runtime_stopped, ^handle}
   end
 
+  @tag :capture_log
+  test "a cleanup exception preserves the failure event and normal worker exit", ctx do
+    Process.flag(:trap_exit, true)
+    runtime = {OrderedRuntime, requests: [:invalid], raise_on_stop: "stop failed"}
+
+    {:ok, worker} =
+      Sturdy.Worker.start_link(
+        store: ctx.store,
+        run_id: ctx.id,
+        program_version: "v1",
+        entry: {Programs, :run},
+        runtime: runtime
+      )
+
+    assert_receive {:sturdy, ^worker, _, {:failed, {:raised, "invalid runtime request"}}}
+    assert_receive {:EXIT, ^worker, :normal}
+  end
+
   test "cleanup failure retains an execution failure", ctx do
     runtime =
       {OrderedRuntime,

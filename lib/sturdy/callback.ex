@@ -13,7 +13,13 @@ defmodule Sturdy.Callback do
     with {:ok, result} <- invoke(callback), do: validate.(result)
   end
 
-  def ok(callback, name) do
+  def stop_runtime(adapter, handle),
+    do: ok(fn -> adapter.stop(handle) end, "runtime stop/1")
+
+  def reply(adapter, handle, ref, value),
+    do: ok(fn -> adapter.reply(handle, ref, value) end, "runtime reply/3")
+
+  defp ok(callback, name) do
     checked(callback, fn
       :ok -> :ok
       _ -> {:error, "#{name} must return :ok"}

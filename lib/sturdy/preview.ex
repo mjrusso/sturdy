@@ -237,7 +237,7 @@ defmodule Sturdy.Preview do
         {:error, diagnostic} -> {:error, {:preview_process, diagnostic}}
       end
 
-    case Callback.ok(fn -> state.adapter.stop(state.handle) end, "runtime stop/1") do
+    case Callback.stop_runtime(state.adapter, state.handle) do
       :ok -> result
       {:error, diagnostic} -> {:error, {:cleanup, result, diagnostic}}
     end
@@ -377,7 +377,7 @@ defmodule Sturdy.Preview do
   end
 
   defp reply(state, ref, value) do
-    case Callback.ok(fn -> state.adapter.reply(state.handle, ref, value) end, "runtime reply/3") do
+    case Callback.reply(state.adapter, state.handle, ref, value) do
       :ok -> {:ok, state}
       {:error, diagnostic} -> {:error, {:runtime, :reply, diagnostic}}
     end

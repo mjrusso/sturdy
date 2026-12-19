@@ -132,6 +132,7 @@ defmodule Sturdy.Worker do
   """
 
   use GenServer, restart: :temporary
+  require Logger
 
   alias Sturdy.Branches
   alias Sturdy.Call
@@ -350,7 +351,10 @@ defmodule Sturdy.Worker do
   def terminate(_reason, %{attempt: nil}), do: :ok
 
   def terminate(_reason, %{runtime: {adapter, _opts}, attempt: %Attempt{handle: handle}}) do
-    adapter.stop(handle)
+    case Callback.stop_runtime(adapter, handle) do
+      :ok -> :ok
+      {:error, diagnostic} -> Logger.error("Sturdy runtime cleanup failed: #{diagnostic}")
+    end
   end
 
   ## Attempts
@@ -392,7 +396,7 @@ defmodule Sturdy.Worker do
     {adapter, _opts} = state.runtime
     state = %{state | attempt: nil}
 
-    case Callback.ok(fn -> adapter.stop(attempt.handle) end, "runtime stop/1") do
+    case Callback.stop_runtime(adapter, attempt.handle) do
       :ok -> start_segment(state, input)
       {:error, diagnostic} -> fail(state, {:runtime, :stop, diagnostic})
     end
@@ -766,7 +770,7 @@ defmodule Sturdy.Worker do
          result,
          branches
        ) do
-    case Callback.ok(fn -> adapter.reply(handle, ref, result) end, "runtime reply/3") do
+    case Callback.reply(adapter, handle, ref, result) do
       :ok ->
         waiting = if state.attempt.waiting == :scheduled, do: :scheduled, else: :running
         {:ok, %{state | attempt: %{state.attempt | branches: branches, waiting: waiting}}}
