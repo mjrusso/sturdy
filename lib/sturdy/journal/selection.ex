@@ -45,7 +45,7 @@ defmodule Sturdy.Journal.Selection do
          {:ok, records, _cursor} <- Journal.load_records(store, run_id),
          {before, [recorded | _later]} <-
            Enum.split_while(records, &(&1["id"] != id or &1["type"] != "next_version")),
-         {:ok, journal} <- fold(before) do
+         {:ok, journal} <- Journal.fold(Journal.new(), before) do
       Record.validate_next_version!(recorded)
 
       case decide(journal, recorded) do
@@ -58,13 +58,6 @@ defmodule Sturdy.Journal.Selection do
     end
   rescue
     error in InvalidRecord -> {:error, {:journal, error.message}}
-  end
-
-  defp fold(records) do
-    case Journal.try_fold(Journal.new(), records) do
-      {:ok, journal} -> {:ok, journal}
-      {:error, message} -> {:error, {:journal, message}}
-    end
   end
 
   @spec decide(Journal.t(), map()) :: decision()

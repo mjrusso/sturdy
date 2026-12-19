@@ -330,7 +330,7 @@ defmodule Sturdy.WorkerOwnershipTest do
       program_monitor = Process.monitor(program)
 
       {:ok, epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 1)
-      returned = %{"type" => "returned", "value" => "new owner", "unused_calls" => []}
+      returned = %{"type" => "returned", "value" => "new owner"}
       assert {:ok, _epoch} = Sturdy.Store.append(ctx.store, ctx.id, [returned], epoch)
 
       assert_receive {:sturdy, _, _id, {:returned, "new owner"}}, 5_000

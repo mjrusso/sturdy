@@ -148,11 +148,11 @@ defmodule Sturdy.Store do
   end
 
   defp editable(records, program_version) do
-    case Journal.try_fold(Journal.new(), records) do
+    case Journal.fold(Journal.new(), records) do
       {:ok, %{ended: {:returned, _value}}} -> {:error, :already_returned}
       {:ok, %{program_version: ^program_version}} -> {:error, :same_program_version}
       {:ok, _journal} -> :ok
-      {:error, message} -> {:error, {:journal, message}}
+      {:error, _reason} = error -> error
     end
   end
 

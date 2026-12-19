@@ -148,7 +148,6 @@ defmodule Sturdy.Worker do
       :handle,
       :started_at_count,
       :branches,
-      reached: MapSet.new(),
       targets: %{},
       waiting?: false,
       check_scheduled?: false
@@ -420,16 +419,7 @@ defmodule Sturdy.Worker do
 
   defp ended(state, _attempt, {:start, reason}), do: fail(state, {:start, reason})
 
-  defp ended(state, attempt, {:returned, value}) do
-    unused_calls =
-      state.journal.calls
-      |> Map.keys()
-      |> Enum.reject(&MapSet.member?(attempt.reached, &1))
-      |> Enum.sort()
-
-    record = Record.returned(value, unused_calls)
-    append(state, [record])
-  end
+  defp ended(state, _attempt, {:returned, value}), do: append(state, [Record.returned(value)])
 
   defp ended(state, _attempt, {:raised, message}), do: fail(state, {:raised, message})
 
@@ -488,7 +478,6 @@ defmodule Sturdy.Worker do
         state = put_in(state.attempt.branches, branches)
 
         with {:ok, state} <- apply_transition(state, plan.transition) do
-          state = update_in(state.attempt.reached, &MapSet.put(&1, plan.entry["key"]))
           serve(state, ref, plan, Replay.resolve(plan, state.journal, state.attempt.branches))
         end
     end
@@ -741,9 +730,9 @@ defmodule Sturdy.Worker do
   defp load_journal(state) do
     case Store.load(state.store, state.id, state.cursor) do
       {:ok, records, cursor} ->
-        case Journal.try_fold_decisions(state.journal, records) do
+        case Journal.fold_decisions(state.journal, records) do
           {:ok, journal, decided} -> {:ok, journal, cursor, decided}
-          {:error, message} -> fail(state, {:journal, message})
+          {:error, reason} -> fail(state, reason)
         end
 
       {:error, reason} ->

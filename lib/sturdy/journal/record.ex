@@ -30,8 +30,8 @@ defmodule Sturdy.Journal.Record do
 
   def timeout(segment, key), do: %{"type" => "timeout", "segment" => segment, "key" => key}
 
-  def returned(value, unused_calls),
-    do: %{"type" => "returned", "value" => value, "unused_calls" => unused_calls}
+  def returned(value),
+    do: %{"type" => "returned", "value" => value}
 
   def continued(segment, state),
     do: %{"type" => "continued", "segment" => segment, "state" => state}

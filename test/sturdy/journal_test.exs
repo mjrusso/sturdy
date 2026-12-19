@@ -12,27 +12,31 @@ defmodule Sturdy.JournalTest do
 
   defp timeout(key), do: %{"type" => "timeout", "segment" => 1, "key" => key}
 
+  defp fold!(journal, records) do
+    {:ok, journal} = Journal.fold(journal, records)
+    journal
+  end
+
   defp outcomes(records, keys) do
-    journal = Journal.fold(Journal.new(), records)
+    journal = fold!(Journal.new(), records)
     for key <- keys, do: journal |> Journal.outcome(key) |> then(&(&1 && elem(&1, 0)))
   end
 
   test "the first return fixes the outcome and untaken signals across incremental reads" do
     journal =
-      Journal.fold(Journal.new(), [
+      fold!(Journal.new(), [
         signal("before"),
-        %{"type" => "returned", "value" => "first", "unused_calls" => ["old-call"]}
+        %{"type" => "returned", "value" => "first"}
       ])
 
     journal =
-      Journal.fold(journal, [
+      fold!(journal, [
         wait("later-wait"),
         signal("after"),
-        %{"type" => "returned", "value" => "second", "unused_calls" => []}
+        %{"type" => "returned", "value" => "second"}
       ])
 
     assert journal.ended == {:returned, "first"}
-    assert journal.unused_calls == ["old-call"]
 
     assert Journal.signals(journal) == [
              %Sturdy.Signal{index: 0, segment: 1, topic: "approval", value: "before", id: nil}
@@ -44,22 +48,24 @@ defmodule Sturdy.JournalTest do
   test "the first start record sets the input, and the version if none was set" do
     start = &%{"type" => "start", "format" => 1, "program_version" => &1, "input" => &2}
 
-    journal = Journal.fold(Journal.new(), [start.("v1", %{"n" => 1}), start.("v2", %{"n" => 2})])
+    journal = fold!(Journal.new(), [start.("v1", %{"n" => 1}), start.("v2", %{"n" => 2})])
     assert {journal.program_version, journal.input} == {"v1", %{"n" => 1}}
 
-    journal = Journal.fold(Journal.new(), [%{"type" => "edit", "program_version" => "v0"}])
+    journal = fold!(Journal.new(), [%{"type" => "edit", "program_version" => "v0"}])
     assert journal.input == :unrecorded
 
-    journal = Journal.fold(journal, [start.("v1", %{"n" => 1})])
+    journal = fold!(journal, [start.("v1", %{"n" => 1})])
     assert {journal.program_version, journal.input} == {"v0", %{"n" => 1}}
   end
 
   test "a missing or unsupported start format stops replay" do
     start = %{"type" => "start", "program_version" => "v1", "input" => nil}
-    assert {:error, "start record has no format"} = Journal.try_fold(Journal.new(), [start])
 
-    assert {:error, "unsupported journal format 2"} =
-             Journal.try_fold(Journal.new(), [Map.put(start, "format", 2)])
+    assert {:error, {:journal, "start record has no format"}} =
+             Journal.fold(Journal.new(), [start])
+
+    assert {:error, {:journal, "unsupported journal format 2"}} =
+             Journal.fold(Journal.new(), [Map.put(start, "format", 2)])
   end
 
   test "malformed selections are errors even when the request is stale" do
@@ -72,7 +78,8 @@ defmodule Sturdy.JournalTest do
           %{record | "generation" => -1},
           %{record | "id" => ""}
         ] do
-      assert {:error, "invalid next_version record"} = Journal.try_fold(Journal.new(), [invalid])
+      assert {:error, {:journal, "invalid next_version record"}} =
+               Journal.fold(Journal.new(), [invalid])
     end
   end
 
@@ -86,7 +93,7 @@ defmodule Sturdy.JournalTest do
       continued,
       continued,
       signal("ignored"),
-      %{"type" => "returned", "value" => nil, "unused_calls" => []},
+      %{"type" => "returned", "value" => nil},
       edit,
       continued
     ]
@@ -94,7 +101,7 @@ defmodule Sturdy.JournalTest do
     for count <- 0..length(records) do
       prefix = Enum.take(records, count)
 
-      assert Journal.fold(Journal.new(), prefix).selection_generation ==
+      assert fold!(Journal.new(), prefix).selection_generation ==
                Sturdy.Store.selection_generation(prefix)
     end
 
@@ -106,7 +113,7 @@ defmodule Sturdy.JournalTest do
     in_segment = &Map.put(&1, "segment", &2)
 
     journal =
-      Journal.fold(Journal.new(), [
+      fold!(Journal.new(), [
         wait("first"),
         signal("taken"),
         signal("buffered", "other"),
@@ -124,23 +131,23 @@ defmodule Sturdy.JournalTest do
     assert Journal.outcome(journal, "late") == {{:ok, "once"}, []}
     assert Journal.outcome(journal, "other") == {{:ok, "buffered"}, []}
 
-    assert_raise ArgumentError, "result record has invalid segment", fn ->
-      Journal.fold(journal, [in_segment.(Sturdy.Journal.Record.result(1, "x", {:ok, 1}, []), 0)])
-    end
+    assert {:error, {:journal, "result record has invalid segment"}} =
+             Journal.fold(journal, [
+               in_segment.(Sturdy.Journal.Record.result(1, "x", {:ok, 1}, []), 0)
+             ])
 
     for record <- [
           in_segment.(Sturdy.Journal.Record.result(1, "x", {:ok, 1}, []), 2.0),
           %{"type" => "continued", "segment" => 3.0, "state" => nil}
         ] do
-      assert_raise ArgumentError, ~r/record has invalid segment/, fn ->
-        Journal.fold(journal, [record])
-      end
+      assert {:error, {:journal, message}} = Journal.fold(journal, [record])
+      assert message =~ "record has invalid segment"
     end
   end
 
   test "a buffered signal keeps the segment it was sent in" do
     journal =
-      Journal.fold(Journal.new(), [
+      fold!(Journal.new(), [
         signal("carried"),
         %{"type" => "continued", "segment" => 2, "state" => nil},
         signal("new")
@@ -152,7 +159,7 @@ defmodule Sturdy.JournalTest do
 
   test "calls read from the journal carry their outcomes, apart from incoming dependency IDs" do
     journal =
-      Journal.fold(Journal.new(), [
+      fold!(Journal.new(), [
         Records.call("done", "prompt", %{}, %{"deps" => ["earlier"]}),
         Records.call("open", "prompt", %{}, %{"position" => 1}),
         Sturdy.Journal.Record.result(1, "done", {:ok, "reply"}, ["turn"])
@@ -174,7 +181,7 @@ defmodule Sturdy.JournalTest do
       Map.put(wait("w", "other"), "segment", 2)
     ]
 
-    journal = Journal.fold(Journal.new(), records)
+    journal = fold!(Journal.new(), records)
     assert {journal.segment, Journal.outcome(journal, "w")} == {2, {{:ok, "taken"}, []}}
 
     assert Journal.signals(journal) == [
@@ -216,7 +223,7 @@ defmodule Sturdy.JournalTest do
 
   describe "a call's indexes" do
     defp indexes(records, key) do
-      call = Journal.call(Journal.fold(Journal.new(), records), key)
+      call = Journal.call(fold!(Journal.new(), records), key)
       {call.index, call.outcome_index}
     end
 
@@ -239,7 +246,7 @@ defmodule Sturdy.JournalTest do
     end
 
     test "leave the outcome index unset for a pending call" do
-      journal = Journal.fold(Journal.new(), [signal("x", "other"), wait("w")])
+      journal = fold!(Journal.new(), [signal("x", "other"), wait("w")])
       assert [%{index: 1, outcome: nil, outcome_index: nil}] = Journal.pending(journal)
       assert [%{index: 1, outcome_index: nil}] = Journal.calls(journal)
     end
@@ -247,7 +254,7 @@ defmodule Sturdy.JournalTest do
 
   test "projected calls apply wait and reservation effects without entering stored calls" do
     stored = Records.call("stored", "prompt", %{})
-    journal = Journal.fold(Journal.new(), [stored, signal("approved")])
+    journal = fold!(Journal.new(), [stored, signal("approved")])
     branch = [[0, 0]]
 
     fields =
@@ -256,7 +263,7 @@ defmodule Sturdy.JournalTest do
       |> Map.drop(["type", "at"])
 
     projected = Journal.project_call(journal, fields)
-    assert projected.calls == %{"stored" => stored}
+    assert [%{key: "stored", index: 0}] = Journal.calls(projected)
     assert Journal.outcome(projected, "projected") == {{:ok, "approved"}, []}
     assert Journal.signals(projected) == []
     assert Journal.owner(projected, "approval", [[0, 1]]) == branch
@@ -266,7 +273,7 @@ defmodule Sturdy.JournalTest do
     journal = %{Journal.new() | signals: %{"approval" => :invalid_queue}}
 
     assert_raise ArgumentError, fn ->
-      Journal.try_fold(journal, [wait("w")])
+      Journal.fold(journal, [wait("w")])
     end
   end
 
@@ -278,6 +285,12 @@ defmodule Sturdy.JournalTest do
     test "takes a signal appended before its timeout record, and not one after it" do
       assert outcomes([wait("w"), signal("yes"), timeout("w")], ["w"]) == [{:ok, "yes"}]
       assert outcomes([wait("w"), timeout("w"), signal("yes")], ["w"]) == [:timeout]
+    end
+
+    test "a timeout removes only its wait and releases the last wait's queue" do
+      journal = fold!(Journal.new(), [wait("a"), wait("b"), timeout("a")])
+      assert Journal.outcome(fold!(journal, [signal("yes")]), "b") == {{:ok, "yes"}, []}
+      assert fold!(journal, [timeout("b")]).queued == %{}
     end
 
     test "leaves a signal that came after its timeout for the next wait" do
@@ -311,10 +324,10 @@ defmodule Sturdy.JournalTest do
 
     test "a delivered signal ID stays claimed across edits and incremental reads" do
       first = Map.put(signal("first"), "id", "request")
-      journal = Journal.fold(Journal.new(), [wait("first"), first])
+      journal = fold!(Journal.new(), [wait("first"), first])
 
       journal =
-        Journal.fold(journal, [
+        fold!(journal, [
           %{"type" => "edit", "program_version" => "v2"},
           wait("second"),
           first,
@@ -376,14 +389,14 @@ defmodule Sturdy.JournalTest do
 
     test "marks a wait suspended until it's resumed or a result resolves it" do
       suspended = [wait("w"), %{"type" => "edit", "program_version" => "v2"}]
-      journal = Journal.fold(Journal.new(), suspended)
+      journal = fold!(Journal.new(), suspended)
       assert [%{key: "w", suspended?: true}] = Journal.pending(journal)
 
-      resumed = Journal.fold(journal, [Sturdy.Journal.Record.wait_resumed(1, "w")])
+      resumed = fold!(journal, [Sturdy.Journal.Record.wait_resumed(1, "w")])
       assert [%{key: "w", suspended?: false}] = Journal.pending(resumed)
 
       answered =
-        Journal.fold(journal, [Sturdy.Journal.Record.result(1, "w", {:ok, "direct"}, [])])
+        fold!(journal, [Sturdy.Journal.Record.result(1, "w", {:ok, "direct"}, [])])
 
       assert %{suspended?: false, outcome: {:ok, "direct"}, outcome_index: 2} =
                Journal.call(answered, "w")
@@ -417,18 +430,20 @@ defmodule Sturdy.JournalTest do
     call = Records.call("c", "prompt", %{})
 
     for field <- ~w(name args branch position deps at timeout exclusive) do
-      assert {:error, message} = Journal.try_fold(Journal.new(), [Map.delete(call, field)])
+      assert {:error, {:journal, message}} =
+               Journal.fold(Journal.new(), [Map.delete(call, field)])
+
       assert message == ~s(call record for call "c" has invalid #{field})
     end
 
     records = [
       %{"type" => "result", "segment" => 1, "key" => "c", "ok" => "done"},
-      %{"type" => "returned", "value" => "done"},
+      %{"type" => "returned"},
       %{"type" => "edit"}
     ]
 
     for record <- records do
-      assert {:error, _message} = Journal.try_fold(Journal.new(), [record])
+      assert {:error, {:journal, _message}} = Journal.fold(Journal.new(), [record])
     end
   end
 
@@ -443,27 +458,27 @@ defmodule Sturdy.JournalTest do
       "deps" => ["t1"]
     }
 
-    assert Journal.fold(Journal.new(), [call, result, timeout("c")]) |> Journal.outcome("c") ==
+    assert fold!(Journal.new(), [call, result, timeout("c")]) |> Journal.outcome("c") ==
              {{:ok, "answer"}, ["t1"]}
 
-    assert Journal.fold(Journal.new(), [call, timeout("c"), result]) |> Journal.outcome("c") ==
+    assert fold!(Journal.new(), [call, timeout("c"), result]) |> Journal.outcome("c") ==
              {:timeout, []}
   end
 
   test "incremental folding reports newly decided keys once in journal order" do
     first = wait("first")
     second = wait("second")
-    journal = Journal.fold(Journal.new(), [first, second])
+    journal = fold!(Journal.new(), [first, second])
 
     assert {:ok, journal, ["first", "second"]} =
-             Journal.try_fold_decisions(journal, [
+             Journal.fold_decisions(journal, [
                signal("one"),
                timeout("first"),
                timeout("second"),
                signal("still buffered")
              ])
 
-    assert {:ok, _, ["third"]} = Journal.try_fold_decisions(journal, [wait("third")])
+    assert {:ok, _, ["third"]} = Journal.fold_decisions(journal, [wait("third")])
   end
 
   test "records that cannot take effect do not invalidate an earlier decision" do
@@ -477,14 +492,14 @@ defmodule Sturdy.JournalTest do
       "deps" => ["turn"]
     }
 
-    prior = Journal.fold(Journal.new(), [call, result])
+    prior = fold!(Journal.new(), [call, result])
 
     assert {:ok, journal} =
-             Journal.try_fold(prior, [
+             Journal.fold(prior, [
                Map.put(call, "timeout", 5),
                %{result | "deps" => [42]},
                %{"type" => "data", "segment" => 1, "key" => "missing", "data" => []},
-               %{"type" => "returned", "value" => "finished", "unused_calls" => []}
+               %{"type" => "returned", "value" => "finished"}
              ])
 
     assert journal.count == 6
@@ -498,7 +513,7 @@ defmodule Sturdy.JournalTest do
     data = &%{"type" => "data", "segment" => 1, "key" => "c", "data" => &1}
 
     journal =
-      Journal.fold(Journal.new("run", :store), [
+      fold!(Journal.new("run", :store), [
         call,
         data.(%{"job" => "job-1", "key" => "replaced"}),
         data.(%{"job" => "job-0", "status" => "sent"})
@@ -515,7 +530,7 @@ defmodule Sturdy.JournalTest do
             do:
               Records.call("k#{n}", "prompt", %{}, %{"branch" => branch, "exclusive" => "agent:a"})
 
-      Journal.fold(Journal.new(), records)
+      fold!(Journal.new(), records)
     end
 
     test "a sibling of the branch that recorded first may not use the resource" do

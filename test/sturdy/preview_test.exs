@@ -239,10 +239,11 @@ defmodule Sturdy.PreviewTest do
     assert :ok = Sturdy.commit_edit(fresh)
     assert {:error, :stale_preview} = Sturdy.commit_edit(fresh)
 
-    assert {:ok, [^old_wait, signal, %{"type" => "edit", "program_version" => "v2"} = edit], _} =
+    assert {:ok,
+            [^old_wait, %{"type" => "signal"}, %{"type" => "edit", "program_version" => "v2"}], _} =
              Sturdy.Store.load(store, run, nil)
 
-    journal = Sturdy.Journal.fold(Sturdy.Journal.new(), [old_wait, signal, edit])
+    assert {:ok, journal} = Sturdy.journal(store, run)
     assert journal.program_version == "v2"
 
     assert Sturdy.Journal.outcome(journal, "old-wait") ==

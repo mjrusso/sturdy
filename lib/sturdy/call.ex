@@ -134,6 +134,7 @@ defmodule Sturdy.Call do
       args: record["args"],
       branch: record["branch"],
       position: record["position"],
+      index: record[:index],
       deps: record["deps"] || [],
       at: record["at"],
       timeout: record["timeout"],

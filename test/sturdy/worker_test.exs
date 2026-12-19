@@ -550,7 +550,7 @@ defmodule Sturdy.WorkerTest do
       start(ctx, :return_on_message, %{}, entry: {Programs, :return_on_message})
       program = assert_receive_program()
       {:ok, epoch} = Sturdy.Store.claim(ctx.store, ctx.id, 1)
-      returned = %{"type" => "returned", "value" => "new owner", "unused_calls" => []}
+      returned = %{"type" => "returned", "value" => "new owner"}
       assert {:ok, epoch} = Sturdy.Store.append(ctx.store, ctx.id, [returned], epoch)
       Process.exit(program, :kill)
 
@@ -849,29 +849,12 @@ defmodule Sturdy.WorkerTest do
     ]
   end
 
-  describe "when the program returns" do
-    test "the calls its last run didn't reach and the signals no wait took are recorded", ctx do
-      :ok = Sturdy.signal(ctx.store, ctx.id, "elsewhere", "never waited for")
-      worker = start(ctx, :chain)
-      a = assert_dispatched("a")
-      answer(a, "A")
-      b = assert_dispatched("b")
-      kill(worker)
-
-      # Another program against the same records: its first call is new, so
-      # neither stored call is reached.
-      start(ctx, :chain_reworded)
-      answer(assert_dispatched("a"), "A, carefully")
-      answer(assert_dispatched("b"), "B")
-      assert_receive {:sturdy, _, _id, {:returned, _value}}
-
-      {:ok, records, _cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
-
-      journal = Sturdy.Journal.fold(Sturdy.Journal.new(), records)
-      assert journal.unused_calls == Enum.sort([a.key, b.key])
-
-      assert [%Sturdy.Signal{index: 0, topic: "elsewhere"}] = Sturdy.Journal.signals(journal)
-    end
+  test "signals no wait took remain buffered after the program returns", ctx do
+    :ok = Sturdy.signal(ctx.store, ctx.id, "elsewhere", "never waited for")
+    start(ctx, :clock, %{}, entry: {__MODULE__, :clock})
+    assert_receive {:sturdy, _, _id, {:returned, _value}}
+    assert {:ok, journal} = Sturdy.journal(ctx.store, ctx.id)
+    assert [%Sturdy.Signal{index: 0, topic: "elsewhere"}] = Sturdy.Journal.signals(journal)
   end
 
   describe "a wait suspended by an edit" do

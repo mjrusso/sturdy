@@ -64,9 +64,7 @@ defmodule Sturdy.Journal do
       given ID in the run can resolve a wait or be buffered.
     * `timeout`: `key`, appended when a call's deadline passes, or when the
       worker recovers after it passed.
-    * `returned`: `value`, the program's return value as JSON, and
-      `unused_calls`, the keys of stored calls its final attempt didn't
-      reach.
+    * `returned`: `value`, the program's return value as JSON.
     * `start`: `format`, `program_version`, and `input`, written by the first worker
       to claim the run. The first `start` record sets the input, and sets
       the version if no `edit` record set one first.
@@ -140,7 +138,6 @@ defmodule Sturdy.Journal do
             {String.t(), Key.branch(), non_neg_integer()} => {non_neg_integer(), Key.branch()}
           },
           outcomes: %{String.t() => {outcome(), [String.t()], non_neg_integer() | nil}},
-          call_indexes: %{String.t() => non_neg_integer()},
           signals: %{
             String.t() =>
               :queue.queue({non_neg_integer(), pos_integer(), String.t() | nil, term()})
@@ -156,8 +153,7 @@ defmodule Sturdy.Journal do
           ended:
             {:continued, Sturdy.Runtime.json_value()}
             | {:returned, Sturdy.Runtime.json_value()}
-            | nil,
-          unused_calls: [String.t()] | nil
+            | nil
         }
 
   @derive {Inspect, only: [:run_id, :segment, :count, :program_version, :input, :ended]}
@@ -169,7 +165,6 @@ defmodule Sturdy.Journal do
             calls: %{},
             holders: %{},
             outcomes: %{},
-            call_indexes: %{},
             signals: %{},
             signal_ids: MapSet.new(),
             queued: %{},
@@ -179,19 +174,19 @@ defmodule Sturdy.Journal do
             input: :unrecorded,
             selection_generation: 0,
             selection: nil,
-            ended: nil,
-            unused_calls: nil
+            ended: nil
 
   @doc false
   @spec new(term(), Sturdy.Store.t() | nil) :: t()
   def new(run_id \\ nil, store \\ nil), do: %__MODULE__{run_id: run_id, store: store}
 
   @doc false
-  @spec fold(t(), [map()]) :: t()
+  @spec fold(t(), [map()]) :: {:ok, t()} | {:error, {:journal, String.t()}}
   def fold(journal, records) do
-    elem(fold_decisions(journal, records), 0)
+    {:ok,
+     Enum.reduce(records, journal, fn record, current -> elem(advance(current, record), 0) end)}
   rescue
-    error in InvalidRecord -> reraise ArgumentError, error.message, __STACKTRACE__
+    error in InvalidRecord -> {:error, {:journal, error.message}}
   end
 
   @doc false
@@ -209,7 +204,7 @@ defmodule Sturdy.Journal do
           {:ok, t(), term()} | {:error, {:store, :load, term()} | {:journal, String.t()}}
   def load(store, run_id) do
     with {:ok, records, cursor} <- load_records(store, run_id),
-         {:ok, journal} <- fold_loaded(records, run_id, store),
+         {:ok, journal} <- fold(new(run_id, store), records),
          do: {:ok, journal, cursor}
   end
 
@@ -235,26 +230,16 @@ defmodule Sturdy.Journal do
   defp fold_segments(records, first, keep?) do
     {:ok,
      Enum.reduce(records, {first, []}, fn record, {journal, ended} ->
-       case step(journal, record) do
-         {:ended, journal, next} ->
-           {next, if(keep?.(journal.segment), do: [journal | ended], else: ended)}
+       {next, _decided} = advance(journal, record)
 
-         {:same, next} ->
-           {next, ended}
+       if next.segment > journal.segment and keep?.(journal.segment) do
+         {next, [%{journal | ended: {:continued, next.input}} | ended]}
+       else
+         {next, ended}
        end
      end)}
   rescue
     error in InvalidRecord -> {:error, {:journal, error.message}}
-  end
-
-  # Folds one record. When it starts the next segment, also returns the
-  # journal of the segment it ended.
-  defp step(journal, record) do
-    {next, _decided} = advance(journal, record)
-
-    if next.segment > journal.segment,
-      do: {:ended, %{journal | ended: {:continued, next.input}}, next},
-      else: {:same, next}
   end
 
   @doc false
@@ -265,35 +250,17 @@ defmodule Sturdy.Journal do
     end
   end
 
-  defp fold_loaded(records, run_id, store) do
-    case try_fold(new(run_id, store), records) do
-      {:ok, _journal} = ok -> ok
-      {:error, message} -> {:error, {:journal, message}}
-    end
-  end
-
   @doc false
-  @spec try_fold(t(), [map()]) :: {:ok, t()} | {:error, String.t()}
-  def try_fold(journal, records) do
-    case try_fold_decisions(journal, records) do
-      {:ok, journal, _keys} -> {:ok, journal}
-      error -> error
-    end
-  end
+  def fold_decisions(journal, records) do
+    {journal, keys} =
+      Enum.reduce(records, {journal, []}, fn record, {journal, keys} ->
+        {next, decided} = advance(journal, record)
+        {next, if(decided, do: [decided | keys], else: keys)}
+      end)
 
-  @doc false
-  def try_fold_decisions(journal, records) do
-    {journal, keys} = fold_decisions(journal, records)
     {:ok, journal, Enum.reverse(keys)}
   rescue
-    error in InvalidRecord -> {:error, error.message}
-  end
-
-  defp fold_decisions(journal, records) do
-    Enum.reduce(records, {journal, []}, fn record, {journal, keys} ->
-      {next, decided} = advance(journal, record)
-      {next, if(decided, do: [decided | keys], else: keys)}
-    end)
+    error in InvalidRecord -> {:error, {:journal, error.message}}
   end
 
   defp advance(journal, record), do: advance(journal, record, journal.count)
@@ -356,8 +323,7 @@ defmodule Sturdy.Journal do
   @doc false
   @spec to_call(t(), map()) :: Call.t()
   def to_call(journal, record) do
-    call = Call.from_record(record, journal.run_id, journal.store)
-    %{call | index: journal.call_indexes[call.key]}
+    Call.from_record(record, journal.run_id, journal.store)
   end
 
   @doc false
@@ -553,12 +519,7 @@ defmodule Sturdy.Journal do
   defp fold_type(journal, %{"type" => "returned"} = record) do
     unless Map.has_key?(record, "value"), do: raise(InvalidRecord, "invalid returned record")
 
-    unused_calls = record["unused_calls"]
-
-    unless Key.dependency_ids?(unused_calls),
-      do: raise(InvalidRecord, "returned record has invalid unused_calls")
-
-    {%{journal | ended: {:returned, record["value"]}, unused_calls: unused_calls}, nil}
+    {%{journal | ended: {:returned, record["value"]}}, nil}
   end
 
   defp fold_type(journal, _record), do: {journal, nil}
@@ -578,8 +539,7 @@ defmodule Sturdy.Journal do
         )
 
       Record.validate_call!(call)
-      journal = put_in(journal.calls[key], call)
-      journal = put_in(journal.call_indexes[key], journal.record_index)
+      journal = put_in(journal.calls[key], Map.put(call, :index, journal.record_index))
       reserve_call(journal, call)
     end
   end
@@ -699,10 +659,11 @@ defmodule Sturdy.Journal do
       case journal.calls[key] do
         %{"name" => @wait} = call ->
           topic = call["args"]["topic"]
+          remaining = :queue.delete(key, Map.get(journal.queued, topic, :queue.new()))
 
           %{
             journal
-            | queued: Map.replace_lazy(journal.queued, topic, &:queue.delete(key, &1)),
+            | queued: put_queue(journal.queued, topic, remaining),
               suspended: Map.delete(journal.suspended, key)
           }
 
@@ -742,16 +703,17 @@ defmodule Sturdy.Journal do
   defp take_first(queues, topic) do
     case :queue.out(Map.get(queues, topic, :queue.new())) do
       {{:value, value}, rest} ->
-        queues =
-          if :queue.is_empty(rest),
-            do: Map.delete(queues, topic),
-            else: Map.put(queues, topic, rest)
-
-        {:ok, value, queues}
+        {:ok, value, put_queue(queues, topic, rest)}
 
       {:empty, _queue} ->
         :empty
     end
+  end
+
+  defp put_queue(queues, topic, queue) do
+    if :queue.is_empty(queue),
+      do: Map.delete(queues, topic),
+      else: Map.put(queues, topic, queue)
   end
 
   defp decide(journal, key, outcome, deps, index),
