@@ -100,6 +100,12 @@ defmodule Sturdy.WorkerTest do
     def claim(_operation, _run, _generation), do: {:ok, 1}
     def load(:load, _run, _cursor), do: {:error, :unavailable}
     def load(:malformed, _run, _cursor), do: {:ok, :not_records, 0}
+
+    def load(:stuck, _run, nil), do: {:ok, [], 1}
+
+    def load(operation, _run, cursor) when operation in [:rewind, :stuck],
+      do: {:ok, [%{"type" => "signal", "topic" => "x", "value" => 1}], cursor}
+
     def load(_operation, _run, _cursor), do: {:ok, [], nil}
     def append(:append, _run, _records, _epoch), do: {:error, :unavailable}
     def append(:raise, _run, _records, _epoch), do: raise(MatchError, term: :store_failure)
@@ -407,8 +413,11 @@ defmodule Sturdy.WorkerTest do
   end
 
   test "a malformed load result is reported before runtime startup", ctx do
-    start(ctx, :chain, %{}, store: {FailedStore, :malformed})
-    assert_receive {:sturdy, _, _id, {:failed, {:store, :load, :invalid_load_result}}}
+    for reason <- [:malformed, :rewind, :stuck] do
+      start(ctx, :chain, %{}, store: {FailedStore, reason})
+      assert_receive {:sturdy, _, _id, {:failed, {:store, :load, :invalid_load_result}}}
+    end
+
     refute_received {:program, _pid}
   end
 

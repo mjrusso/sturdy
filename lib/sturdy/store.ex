@@ -43,8 +43,12 @@ defmodule Sturdy.Store do
 
   @doc """
   The run's records after `cursor`, oldest first, and the cursor to read
-  from next. A `nil` cursor reads from the first record. The cursor is the
-  store's own: a count of records, or a position in a stream.
+  from next. A `nil` cursor reads from the first record. Return `nil` only
+  for an empty read from the beginning. A nonempty read must advance the
+  cursor. The store can use a record count or a position in a stream.
+
+  If your store supports edits, repeated reads from the beginning must
+  return the same cursor while the journal head is unchanged.
   """
   @callback load(config :: term(), run_id :: term(), cursor :: term() | nil) ::
               {:ok, [journal_record()], cursor :: term()} | {:error, term()}
@@ -171,15 +175,19 @@ defmodule Sturdy.Store do
   @doc false
   @spec load(t(), term(), term() | nil) :: {:ok, [journal_record()], term()} | {:error, term()}
   def load({module, config}, run_id, cursor) do
-    Callback.checked(fn -> module.load(config, run_id, cursor) end, &load_result/1)
+    Callback.checked(fn -> module.load(config, run_id, cursor) end, &load_result(&1, cursor))
   end
 
-  defp load_result({:ok, records, _cursor} = result) do
+  defp load_result({:ok, [], nil} = result, nil), do: result
+  defp load_result({:ok, _records, nil}, _cursor), do: {:error, :invalid_load_result}
+  defp load_result({:ok, [_ | _], cursor}, cursor), do: {:error, :invalid_load_result}
+
+  defp load_result({:ok, records, _next} = result, _cursor) do
     if entries?(records), do: result, else: {:error, :invalid_load_result}
   end
 
-  defp load_result({:error, _reason} = error), do: error
-  defp load_result(_result), do: {:error, :invalid_load_result}
+  defp load_result({:error, _reason} = error, _cursor), do: error
+  defp load_result(_result, _cursor), do: {:error, :invalid_load_result}
 
   defp entries?([]), do: true
   defp entries?([record | rest]) when is_map(record), do: entries?(rest)

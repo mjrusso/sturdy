@@ -18,10 +18,10 @@ defmodule Sturdy.StoreContract do
     refute is_nil(next_epoch)
     assert {:ok, records, after_batch} = Store.load(store, run, start)
     assert payloads(records) == batch
-    assert {:ok, [], _cursor} = Store.load(store, run, after_batch)
+    assert {:ok, [], after_empty} = Store.load(store, run, after_batch)
 
     assert {:ok, nil} = adapter.append(config, run, [record(3)], nil)
-    assert {:ok, [outside], after_outside} = Store.load(store, run, after_batch)
+    assert {:ok, [outside], after_outside} = Store.load(store, run, after_empty)
     assert outside == record(3)
 
     assert {:ok, second_epoch} = adapter.claim(config, run, 0)
