@@ -14,8 +14,11 @@ defmodule Sturdy.Store.Memory do
 
   @impl true
   def load(agent, run, cursor) do
-    records = Agent.get(agent, &runs(&1, run).records)
-    {:ok, Enum.drop(records, cursor || 0), length(records)}
+    Agent.get(agent, fn state ->
+      %{newest_first: records, count: count} = runs(state, run)
+      tail = if cursor, do: Enum.take(records, max(count - cursor, 0)), else: records
+      {:ok, Enum.reverse(tail), count}
+    end)
   end
 
   @impl true
@@ -24,7 +27,7 @@ defmodule Sturdy.Store.Memory do
       current = runs(state, run)
 
       if epoch in [nil, current.epoch],
-        do: {{:ok, epoch}, Map.put(state, run, %{current | records: current.records ++ records})},
+        do: {{:ok, epoch}, Map.put(state, run, add(current, records))},
         else: {{:error, :fenced}, state}
     end)
   end
@@ -34,8 +37,8 @@ defmodule Sturdy.Store.Memory do
     Agent.get_and_update(agent, fn state ->
       current = runs(state, run)
 
-      if length(current.records) == cursor do
-        edited = %{current | records: current.records ++ [record], epoch: current.epoch + 1}
+      if current.count == cursor do
+        edited = add(%{current | epoch: current.epoch + 1}, [record])
 
         {:ok, Map.put(state, run, edited)}
       else
@@ -49,7 +52,7 @@ defmodule Sturdy.Store.Memory do
     Agent.get_and_update(agent, fn state ->
       current = runs(state, run)
 
-      if Sturdy.Store.selection_generation(current.records) == generation,
+      if match?({^generation, _}, current.selection),
         do: take_claim(state, run, current),
         else: {{:error, :stale_selection}, state}
     end)
@@ -60,6 +63,15 @@ defmodule Sturdy.Store.Memory do
     {{:ok, epoch}, Map.put(state, run, %{current | epoch: epoch})}
   end
 
+  defp add(current, records) do
+    %{
+      current
+      | newest_first: Enum.reverse(records, current.newest_first),
+        count: current.count + length(records),
+        selection: Sturdy.Store.advance_selection(current.selection, records)
+    }
+  end
+
   defp runs(state, run),
-    do: Map.get(state, run, %{records: [], epoch: 0})
+    do: Map.get(state, run, %{newest_first: [], count: 0, epoch: 0, selection: {0, false}})
 end

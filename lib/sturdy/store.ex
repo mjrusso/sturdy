@@ -108,9 +108,21 @@ defmodule Sturdy.Store do
   """
   @spec selection_generation([journal_record()]) :: non_neg_integer()
   def selection_generation(records) do
-    records
-    |> Enum.take_while(&(&1["type"] != "returned"))
-    |> Enum.count(&Record.selects?/1)
+    {generation, _returned?} = advance_selection({0, false}, records)
+    generation
+  end
+
+  @doc false
+  def advance_selection({_generation, true} = selection, _records), do: selection
+
+  def advance_selection(selection, records) do
+    Enum.reduce_while(records, selection, fn record, {generation, false} = current ->
+      cond do
+        record["type"] == "returned" -> {:halt, {generation, true}}
+        Record.selects?(record) -> {:cont, {generation + 1, false}}
+        true -> {:cont, current}
+      end
+    end)
   end
 
   @doc false
