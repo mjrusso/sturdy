@@ -532,6 +532,22 @@ defmodule Sturdy.WorkerTest do
       assert_receive {:sturdy, _, _id, {:returned, "b wins"}}
     end
 
+    test "retries again when the journal advanced between crashes", ctx do
+      start(ctx, :chain)
+      first = assert_receive_program()
+      a = assert_dispatched("a")
+      Process.exit(first, :kill)
+
+      second = assert_receive_program()
+      answer(a, "A")
+      b = assert_dispatched("b")
+      Process.exit(second, :kill)
+
+      assert_receive_program()
+      answer(b, "B")
+      assert_receive {:sturdy, _, _, {:returned, ["A", "B"]}}
+    end
+
     test "gives up after crashing twice in a row with nothing new recorded", ctx do
       start(ctx, :chain)
       first = assert_receive_program()

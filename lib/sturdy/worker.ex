@@ -113,7 +113,7 @@ defmodule Sturdy.Worker do
   | Reason | What happened |
   | --- | --- |
   | `{:raised, message}` | The program raised an exception, or Sturdy rejected a runtime request or exit. |
-  | `{:crashed, reason}` | The worker restarted the program after a crash, and it crashed again without adding any journal records. |
+  | `{:crashed, reason}` | The program crashed twice with no new journal records between crashes. |
   | `{:start, reason}` | The runtime failed to start the program. |
   | `{:claim, :stale_selection}` | The input or version selection kept changing while the worker tried to claim the run. It gave up after three retries. |
   | `{:claim, reason}` | The worker couldn't claim the run. |
@@ -147,14 +147,8 @@ defmodule Sturdy.Worker do
   defmodule Attempt do
     @moduledoc false
 
-    @enforce_keys [:handle, :started_at_count, :branches]
-    defstruct [
-      :handle,
-      :started_at_count,
-      :branches,
-      targets: %{},
-      waiting: :running
-    ]
+    @enforce_keys [:handle, :branches]
+    defstruct @enforce_keys ++ [targets: %{}, waiting: :running]
   end
 
   @typedoc "The payload of a `{:sturdy, worker_pid, run_id, event}` message."
@@ -270,7 +264,7 @@ defmodule Sturdy.Worker do
       journal: Journal.new(id, store),
       cursor: nil,
       attempt: nil,
-      attempts: 0,
+      last_crash_count: nil,
       journal_poll_scheduled?: false,
       active: %{}
     }
@@ -329,7 +323,7 @@ defmodule Sturdy.Worker do
         %{attempt: %Attempt{handle: handle} = attempt} = state
       ) do
     reason = Replay.exit_reason(attempt.branches, reason)
-    finish(ended(%{state | attempt: nil}, attempt, reason))
+    finish(ended(%{state | attempt: nil}, reason))
   end
 
   def handle_info({:sturdy_exit, _handle, _reason}, state), do: {:noreply, state}
@@ -363,31 +357,25 @@ defmodule Sturdy.Worker do
   defp start_attempt(state) do
     case Callback.start_runtime(state.runtime, state.entry, state.journal.input) do
       {:ok, handle} ->
-        attempt = %Attempt{
-          handle: handle,
-          started_at_count: state.journal.count,
-          branches: Branches.new()
-        }
-
-        {:ok, %{state | attempt: attempt, attempts: state.attempts + 1}}
+        attempt = %Attempt{handle: handle, branches: Branches.new()}
+        {:ok, %{state | attempt: attempt}}
 
       {:error, reason} ->
         fail(state, {:start, reason})
     end
   end
 
-  defp ended(state, _attempt, {:start, reason}), do: fail(state, {:start, reason})
+  defp ended(state, {:start, reason}), do: fail(state, {:start, reason})
 
-  defp ended(state, _attempt, {:returned, value}), do: append(state, [Record.returned(value)])
+  defp ended(state, {:returned, value}), do: append(state, [Record.returned(value)])
 
-  defp ended(state, _attempt, {:raised, message}), do: fail(state, {:raised, message})
+  defp ended(state, {:raised, message}), do: fail(state, {:raised, message})
 
-  defp ended(state, attempt, {:crashed, reason}) do
+  defp ended(state, {:crashed, reason}) do
     with {:ok, state} <- refresh(state) do
-      # Only crashes restart the program within this worker.
-      if state.attempts > 1 and state.journal.count == attempt.started_at_count,
+      if state.last_crash_count == state.journal.count,
         do: fail(state, {:crashed, reason}),
-        else: start_attempt(state)
+        else: start_attempt(%{state | last_crash_count: state.journal.count})
     end
   end
 
@@ -406,7 +394,7 @@ defmodule Sturdy.Worker do
   defp start_segment(state, input) do
     segment = state.journal.segment + 1
     Enum.each(state.active, fn {_key, timer} -> cancel_timer(timer) end)
-    state = %{state | attempts: 0, active: %{}}
+    state = %{state | last_crash_count: nil, active: %{}}
 
     with {:ok, state} <- append(state, [Record.continued(segment, input)]) do
       tell(state, {:continued, segment, input})

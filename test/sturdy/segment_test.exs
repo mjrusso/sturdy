@@ -23,6 +23,13 @@ defmodule Sturdy.SegmentTest do
 
   def crash(_input), do: exit(:out_of_memory)
 
+  def crash_after_boundary(%{"test" => test}), do: continue_as_new(test)
+
+  def crash_after_boundary(test) do
+    send(Sturdy.TestProcess.whereis(test), :started_second_segment)
+    exit(:out_of_memory)
+  end
+
   def renamed_rounds(%{"turn" => _turn} = input), do: rounds(input)
 
   def counted_rounds(input) do
@@ -89,6 +96,14 @@ defmodule Sturdy.SegmentTest do
       refute_received :stopping
       assert {:ok, %{segment: 1, ended: nil}} = Sturdy.journal(ctx.store, ctx.id)
     end
+  end
+
+  test "a crash just after a segment boundary retries with the new input", ctx do
+    worker = start(ctx, :crash_after_boundary, %{test: Sturdy.TestProcess.name()})
+    assert_receive {:sturdy, ^worker, _, {:continued, 2, _}}
+    assert_receive :started_second_segment
+    assert_receive :started_second_segment
+    assert_receive {:sturdy, ^worker, _, {:failed, {:crashed, :out_of_memory}}}
   end
 
   test "a run continues through three segments under one claim", ctx do
