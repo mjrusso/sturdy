@@ -21,6 +21,8 @@ defmodule Sturdy.SegmentTest do
   def failing_rounds(input),
     do: round(input, %{"agent" => "reviewer"}, &if(&1["round"] == 2, do: raise("no"), else: &1))
 
+  def crash(_input), do: exit(:out_of_memory)
+
   def renamed_rounds(%{"turn" => _turn} = input), do: rounds(input)
 
   def counted_rounds(input) do
@@ -292,7 +294,7 @@ defmodule Sturdy.SegmentTest do
         assert [%{args: %{"strict" => true}}] = report.new_calls
         assert [recorded] = report.not_reached
         assert recorded.outcome == if(round < 3, do: {:ok, "reply #{round}"})
-        assert report.ending == if(round < 3, do: :not_reached, else: :current)
+        assert report.ending == if(round < 3, do: :unknown, else: :current)
       end
 
       assert :ok = Sturdy.commit_edit(preview)
@@ -302,8 +304,10 @@ defmodule Sturdy.SegmentTest do
       assert {:ok, preview} = preview(ctx, :marked_rounds)
       assert %{diverges_at: 2, unknown_at: nil} = preview
 
-      assert [:same, {:different_state, %{"marked" => true, "round" => 3}}, :current] =
-               Enum.map(preview.segments, & &1.ending)
+      assert [:same, :different, :current] = Enum.map(preview.segments, & &1.ending)
+
+      assert {:continued, %{"marked" => true, "round" => 3}} =
+               Enum.at(preview.segments, 1).outcome
 
       assert Enum.all?(preview.segments, &(&1.new_calls == [] and &1.not_reached == []))
     end
@@ -312,8 +316,16 @@ defmodule Sturdy.SegmentTest do
       assert {:ok, %{diverges_at: 1, unknown_at: nil} = preview} =
                preview(ctx, :failing_rounds)
 
-      assert [{:raised, message}, :same, :current] = Enum.map(preview.segments, & &1.ending)
+      assert [:different, :same, :current] = Enum.map(preview.segments, & &1.ending)
+      assert {:raised, message} = hd(preview.segments).outcome
       assert message =~ "no"
+    end
+
+    test "a crash leaves the ending unknown and preserves the reason", ctx do
+      assert {:ok, %{diverges_at: nil, unknown_at: 1, segments: [first | _]}} =
+               preview(ctx, :crash)
+
+      assert %{ending: :unknown, outcome: {:crashed, :out_of_memory}} = first
     end
 
     test "the from option includes the requested segment through the current one", ctx do

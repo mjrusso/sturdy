@@ -190,16 +190,6 @@ defmodule Sturdy.Journal do
   end
 
   @doc false
-  # Folds records that aren't in the store, such as a preview's clock
-  # results, with no journal index.
-  @spec fold_unstored(t(), [map()]) :: t()
-  def fold_unstored(journal, records) do
-    Enum.reduce(records, journal, &(&2 |> advance(&1, nil) |> elem(0)))
-  rescue
-    error in InvalidRecord -> reraise ArgumentError, error.message, __STACKTRACE__
-  end
-
-  @doc false
   @spec load(Sturdy.Store.t(), term()) ::
           {:ok, t(), term()} | {:error, {:store, :load, term()} | {:journal, String.t()}}
   def load(store, run_id) do
@@ -421,6 +411,10 @@ defmodule Sturdy.Journal do
   def program_input(%{input: :unrecorded}, {:supplied, input}), do: input
   def program_input(%{input: :unrecorded}, :none), do: nil
   def program_input(%{input: input}, _supplied), do: input
+
+  @doc false
+  # A preview can resolve a clock read or resume a wait without a store index.
+  def project_record(journal, record), do: elem(advance(journal, record, nil), 0)
 
   @doc false
   def project_call(journal, fields), do: elem(reserve_call(journal, fields), 0)

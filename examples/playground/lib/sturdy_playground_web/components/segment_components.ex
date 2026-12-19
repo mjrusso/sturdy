@@ -50,7 +50,7 @@ defmodule SturdyPlaygroundWeb.SegmentComponents do
           class="rounded bg-violet-100 px-1.5 py-0.5 text-xs text-violet-800"
           title="How the previewed code would end this segment"
         >
-          {@overlay.label}: {ending(@overlay.ending)}
+          {@overlay.label}: {@overlay.ending}
         </span>
       </header>
 

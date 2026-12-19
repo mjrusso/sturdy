@@ -2,19 +2,11 @@ defmodule Sturdy.Callback do
   @moduledoc false
 
   def start_runtime({adapter, opts}, entry, input) do
-    case invoke(fn -> adapter.start(self(), entry, input, opts) end) do
-      {:ok, {:ok, _handle} = result} ->
-        result
-
-      {:ok, {:error, _reason} = result} ->
-        result
-
-      {:ok, _other} ->
-        {:callback_error, "runtime start/4 must return {:ok, handle} or {:error, reason}"}
-
-      {:error, diagnostic} ->
-        {:callback_error, diagnostic}
-    end
+    checked(fn -> adapter.start(self(), entry, input, opts) end, fn
+      {:ok, _handle} = result -> result
+      {:error, _reason} = result -> result
+      _other -> {:error, "runtime start/4 must return {:ok, handle} or {:error, reason}"}
+    end)
   end
 
   def checked(callback, validate) do

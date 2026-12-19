@@ -521,11 +521,13 @@ number, for example `Sturdy.preview(options, from: 1)`. Each segment
 starts a fresh runtime with its own recorded input. A change to the
 outcome of one round won't change the input to the next preview.
 
-Each report's `ending` compares the preview with the recorded outcome.
-For example, `:same` means both versions returned the same value or
-continued with the same state. If the preview stops
-at an unresolved call, the ending of a finished segment is `:not_reached`.
-The report for an unfinished segment always has `ending: :current`.
+For a finished segment, `ending: :same` means the preview returned the
+same value or continued with the same state. A different value or state,
+a switch between returning and continuing, or an exception gives
+`ending: :different`.
+If the preview stops at an unresolved call or the runtime crashes,
+`ending` is `:unknown`. An unfinished segment always has `ending: :current`.
+Read `outcome` to see what happened during the preview.
 
 `preview.diverges_at` identifies the first segment with a known difference.
 `preview.unknown_at` identifies the first segment whose ending the

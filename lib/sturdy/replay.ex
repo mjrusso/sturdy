@@ -4,8 +4,11 @@ defmodule Sturdy.Replay do
   alias Sturdy.{Branches, Call, Journal, Key}
   alias Sturdy.Journal.Record
 
-  @enforce_keys [:branch, :entry, :origin, :report, :transition]
-  defstruct [:branch, :entry, :origin, :report, :transition]
+  @type transition ::
+          :reuse | :new_call | :catch_up | :wait | {:resume_wait, map()} | {:recover_clock, map()}
+  @type t :: %__MODULE__{requester: Key.branch(), entry: map(), transition: transition()}
+  @enforce_keys [:requester, :entry, :transition]
+  defstruct @enforce_keys
 
   def plan(journal, branches, request) do
     if valid_request?(request),
@@ -39,20 +42,32 @@ defmodule Sturdy.Replay do
          :ok <- validate_args(Call.kind(name), args),
          {:ok, key, position, deps, next_branches} <- Branches.call(branches, branch, name, args),
          stored = Journal.recorded(journal, key),
-         :ok <- validate_resource(stored, name, resource) do
-      fields = %{
-        "segment" => journal.segment,
-        "key" => key,
-        "name" => name,
-        "args" => args,
-        "branch" => branch,
-        "position" => position,
-        "deps" => deps,
-        "timeout" => timeout,
-        "exclusive" => resource
+         :ok <- validate_resource(stored, name, resource),
+         nil <- Journal.refusal(journal, resource, branch) do
+      entry =
+        stored ||
+          %{
+            "segment" => journal.segment,
+            "key" => key,
+            "name" => name,
+            "args" => args,
+            "branch" => branch,
+            "position" => position,
+            "deps" => deps,
+            "timeout" => timeout,
+            "exclusive" => resource
+          }
+
+      plan = %__MODULE__{
+        requester: branch,
+        entry: entry,
+        transition: transition(journal, key, stored)
       }
 
-      plan_call(journal, branches, next_branches, fields, stored)
+      {:call, plan, next_branches}
+    else
+      message when is_binary(message) -> {:reply, {:sturdy_refused, message}, branches}
+      {:error, _reason} = error -> error
     end
   end
 
@@ -81,57 +96,31 @@ defmodule Sturdy.Replay do
          do: {:reply, :ok, branches}
   end
 
-  defp plan_call(
-         journal,
-         branches,
-         next_branches,
-         %{"key" => key, "branch" => branch, "exclusive" => resource} = fields,
-         stored
-       ) do
-    case Journal.refusal(journal, resource, branch) do
-      nil ->
-        entry = stored || Map.put(fields, "type", "call")
-        {transition, report} = transition(journal, key, stored, fields)
-        origin = if stored, do: :recorded, else: :new
-
-        plan = %__MODULE__{
-          branch: branch,
-          entry: entry,
-          origin: origin,
-          report: report,
-          transition: transition
-        }
-
-        {:call, plan, next_branches}
-
-      message ->
-        {:reply, {:sturdy_refused, message}, branches}
-    end
-  end
-
-  defp transition(journal, key, stored, fields) do
+  defp transition(journal, key, stored) do
     cond do
       Journal.outcome(journal, key) ->
-        {:unchanged, :reused}
+        :reuse
 
-      stored == nil ->
-        {{:new_call, fields, Call.kind(fields["name"]) == :call}, :new_calls}
+      is_nil(stored) ->
+        :new_call
 
       Journal.suspended?(journal, key) ->
-        {{:records, [Record.wait_resumed(journal.segment, key)]}, :pending}
+        {:resume_wait, Record.wait_resumed(journal.segment, key)}
 
       Call.kind(stored["name"]) == :now ->
-        {{:records, [clock_result(journal.segment, stored)]}, :reused}
+        {:recover_clock, clock_result(journal.segment, stored)}
 
       Call.kind(stored["name"]) == :call ->
-        {{:catch_up, key}, :pending}
+        :catch_up
 
       true ->
-        {:unchanged, :pending}
+        :wait
     end
   end
 
-  def resolve(%__MODULE__{branch: branch, entry: %{"key" => key}}, journal, branches) do
+  @spec resolve(t(), Journal.t(), Branches.t()) ::
+          {:wait, Branches.t()} | {:reply, term(), Branches.t()}
+  def resolve(%__MODULE__{requester: branch, entry: %{"key" => key}}, journal, branches) do
     case Journal.outcome(journal, key) do
       nil -> {:wait, Branches.waiting(branches, branch)}
       outcome -> answer(branches, branch, outcome)

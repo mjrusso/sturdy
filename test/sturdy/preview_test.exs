@@ -83,7 +83,7 @@ defmodule Sturdy.PreviewTest do
              Sturdy.Store.append(ctx.store, ctx.id, [%{"type" => "claim_probe"}], epoch)
   end
 
-  test "a changed call would run, and stops its branch, so later results are not reached", ctx do
+  test "a preview stops the branch at the changed call", ctx do
     run_to_end(ctx, :chain, ["A", "B"])
 
     {:ok, preview} = preview(ctx, :chain_reworded)
@@ -272,6 +272,26 @@ defmodule Sturdy.PreviewTest do
              current(preview).reused
 
     assert call.outcome == {:ok, "early"}
+  end
+
+  test "replay replies to the requesting branch and preserves the stored call", ctx do
+    key = Sturdy.Key.key([], Sturdy.Key.fingerprint("question", %{}), [], 0)
+    call = Records.call(key, "question", %{}, %{"branch" => [[0, 1]]})
+    result = Sturdy.Journal.Record.result(1, key, {:ok, "saved"}, [])
+    {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, [call, result], nil)
+
+    assert {:ok, preview} =
+             Sturdy.preview(
+               program_version: "v2",
+               store: ctx.store,
+               run_id: ctx.id,
+               entry: {__MODULE__, :question},
+               input: %{}
+             )
+
+    assert current(preview).outcome == {:returned, "saved"}
+    assert current(preview).steps == %{[] => [{:call, key}]}
+    assert [%{branch: [[0, 1]]}] = current(preview).reused
   end
 
   def question(args) do

@@ -126,8 +126,8 @@ defmodule Sturdy.Preview do
          program_version: options.program_version,
          current: current.segment,
          segments: reports,
-         diverges_at: first_segment(reports, &differs?/1),
-         unknown_at: first_segment(reports, &unknown?/1),
+         diverges_at: first_segment(reports, :different),
+         unknown_at: first_segment(reports, :unknown),
          store: options.store,
          cursor: cursor,
          selection: Selection.request(current)
@@ -182,16 +182,9 @@ defmodule Sturdy.Preview do
     end
   end
 
-  defp first_segment(reports, fun) do
-    Enum.find_value(reports, &if(fun.(&1.ending), do: &1.recorded.segment))
+  defp first_segment(reports, ending) do
+    Enum.find_value(reports, &if(&1.ending == ending, do: &1.recorded.segment))
   end
-
-  defp differs?({tag, _value}),
-    do: tag in [:different_state, :different_value, :returned, :raised]
-
-  defp differs?(_ending), do: false
-
-  defp unknown?(ending), do: ending == :not_reached or match?({:crashed, _reason}, ending)
 
   defp execute(journal, options, timeout) do
     input = Journal.program_input(journal, options.input)
@@ -234,9 +227,6 @@ defmodule Sturdy.Preview do
 
       {:error, reason} ->
         {:error, {:start, reason}}
-
-      {:callback_error, diagnostic} ->
-        {:error, {:start, diagnostic}}
     end
   end
 
@@ -320,10 +310,10 @@ defmodule Sturdy.Preview do
         reply(%{state | branches: branches}, ref, value)
 
       {:call, plan, branches} ->
-        journal = apply_transition(state.journal, plan.transition)
-        reached = Map.put(state.reached, plan.entry["key"], {plan.report, plan.entry})
+        {journal, group} = apply_transition(state.journal, plan)
+        reached = Map.put(state.reached, plan.entry["key"], {group, plan.entry})
         state = %{state | journal: journal, reached: reached}
-        state = add_step(state, plan.branch, {:call, plan.entry["key"]})
+        state = add_step(state, plan.requester, {:call, plan.entry["key"]})
 
         case Replay.resolve(plan, journal, branches) do
           {:reply, value, branches} -> reply(%{state | branches: branches}, ref, value)
@@ -332,16 +322,22 @@ defmodule Sturdy.Preview do
     end
   end
 
-  # Steps are collected newest first.
   defp add_step(state, branch, step),
     do: %{state | steps: Map.update(state.steps, branch, [step], &[step | &1])}
 
-  defp apply_transition(journal, {:new_call, fields, _prepare?}),
-    do: Journal.project_call(journal, fields)
+  defp apply_transition(journal, %Replay{transition: :new_call, entry: fields}),
+    do: {Journal.project_call(journal, fields), :new_calls}
 
-  defp apply_transition(journal, {:records, records}), do: Journal.fold_unstored(journal, records)
-  defp apply_transition(journal, {:catch_up, _key}), do: journal
-  defp apply_transition(journal, :unchanged), do: journal
+  defp apply_transition(journal, %Replay{transition: {:recover_clock, record}}),
+    do: {Journal.project_record(journal, record), :reused}
+
+  defp apply_transition(journal, %Replay{transition: {:resume_wait, record}}),
+    do: {Journal.project_record(journal, record), :pending}
+
+  defp apply_transition(journal, %Replay{transition: :reuse}), do: {journal, :reused}
+
+  defp apply_transition(journal, %Replay{transition: action}) when action in [:wait, :catch_up],
+    do: {journal, :pending}
 
   defp waiting_outcome(state) do
     records =
@@ -369,12 +365,10 @@ defmodule Sturdy.Preview do
   end
 
   defp ending(_outcome, nil), do: :current
-  defp ending({:continued, state}, {:continued, state}), do: :same
-  defp ending({:returned, value}, {:returned, value}), do: :same
-  defp ending({:returned, value}, {:returned, _value}), do: {:different_value, value}
-  defp ending({:continued, state}, _ended), do: {:different_state, state}
-  defp ending({:waiting, _calls}, _ended), do: :not_reached
-  defp ending(outcome, _ended), do: outcome
+  defp ending(outcome, outcome), do: :same
+  defp ending({:waiting, _calls}, _ended), do: :unknown
+  defp ending({:crashed, _reason}, _ended), do: :unknown
+  defp ending(_outcome, _ended), do: :different
 
   defp calls_with_outcomes(records, state) do
     state.journal

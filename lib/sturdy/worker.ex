@@ -151,8 +151,7 @@ defmodule Sturdy.Worker do
       :started_at_count,
       :branches,
       targets: %{},
-      waiting?: false,
-      check_scheduled?: false
+      waiting: :running
     ]
   end
 
@@ -332,10 +331,14 @@ defmodule Sturdy.Worker do
 
   def handle_info(
         {:sturdy_check_waiting, handle},
-        %{attempt: %Attempt{handle: handle}} = state
+        %{attempt: %Attempt{handle: handle, waiting: :scheduled}} = state
       ) do
-    state = put_in(state.attempt.check_scheduled?, false)
-    {:noreply, state |> check_waiting() |> report_waiting()}
+    if Branches.stopped?(state.attempt.branches) do
+      tell(state, {:waiting, waiting_calls(state)})
+      {:noreply, put_in(state.attempt.waiting, :reported)}
+    else
+      {:noreply, put_in(state.attempt.waiting, :running)}
+    end
   end
 
   def handle_info({:sturdy_check_waiting, _handle}, state), do: {:noreply, state}
@@ -362,7 +365,7 @@ defmodule Sturdy.Worker do
 
         {:ok, %{state | attempt: attempt, attempts: state.attempts + 1}}
 
-      {failure, reason} when failure in [:error, :callback_error] ->
+      {:error, reason} ->
         fail(state, {:start, reason})
     end
   end
@@ -427,7 +430,7 @@ defmodule Sturdy.Worker do
       {:call, plan, branches} ->
         state = put_in(state.attempt.branches, branches)
 
-        with {:ok, state} <- apply_transition(state, plan.transition) do
+        with {:ok, state} <- apply_transition(state, plan) do
           serve(state, ref, plan, Replay.resolve(plan, state.journal, state.attempt.branches))
         end
     end
@@ -439,8 +442,8 @@ defmodule Sturdy.Worker do
   defp serve(state, ref, plan, {:wait, branches}) do
     key = plan.entry["key"]
     call = Journal.to_call(state.journal, Journal.recorded(state.journal, key))
-    call = %{call | branch: plan.branch, resumed?: plan.origin == :recorded}
-    target = {plan.branch, ref, call.kind != :sleep}
+    call = %{call | branch: plan.requester, resumed?: plan.transition != :new_call}
+    target = {call.branch, ref, call.kind != :sleep}
 
     attempt = %{
       state.attempt
@@ -455,30 +458,32 @@ defmodule Sturdy.Worker do
     end
   end
 
-  defp apply_transition(state, {:new_call, fields, prepare?}) do
+  defp apply_transition(state, %Replay{transition: :new_call, entry: fields}) do
     record = Record.call(fields, System.system_time(:millisecond))
 
-    with {:ok, record} <- prepare_record(state, record, prepare?) do
+    with {:ok, record} <- prepare_record(state, record, Call.kind(record["name"])) do
       append(state, Replay.new_records(record))
     end
   end
 
-  defp apply_transition(state, {:records, records}), do: append(state, records)
+  defp apply_transition(state, %Replay{transition: {_action, record}}),
+    do: append(state, [record])
 
-  defp apply_transition(state, {:catch_up, key}) do
+  defp apply_transition(state, %Replay{transition: :catch_up, entry: %{"key" => key}}) do
     if Map.has_key?(state.active, key), do: {:ok, state}, else: refresh(state)
   end
 
-  defp apply_transition(state, :unchanged), do: {:ok, state}
+  defp apply_transition(state, %Replay{transition: action}) when action in [:reuse, :wait],
+    do: {:ok, state}
 
-  defp prepare_record(_state, record, false), do: {:ok, record}
-
-  defp prepare_record(%{handler: nil} = state, record, true),
+  defp prepare_record(%{handler: nil} = state, record, :call),
     do: fail(state, {:no_handler, record["name"]})
 
-  defp prepare_record(state, record, true) do
+  defp prepare_record(state, record, :call) do
     with {:ok, data} <- prepare(state, record), do: {:ok, Map.put(record, "data", data)}
   end
+
+  defp prepare_record(_state, record, _kind), do: {:ok, record}
 
   defp prepare(state, record) do
     result =
@@ -710,7 +715,7 @@ defmodule Sturdy.Worker do
 
   defp fail(state, reason), do: {:stop, {:failed, reason}, state}
 
-  defp finish({:ok, state}), do: {:noreply, report_waiting(state)}
+  defp finish({:ok, state}), do: {:noreply, schedule_wait_check(state)}
 
   defp finish({:stop, event, state}) do
     tell(state, event)
@@ -719,27 +724,16 @@ defmodule Sturdy.Worker do
 
   # The check runs after the messages already in the mailbox, such as the
   # notification from a Sturdy.complete/3 call made in dispatch/2.
-  defp report_waiting(%{attempt: %Attempt{waiting?: false, check_scheduled?: false}} = state) do
+  defp schedule_wait_check(%{attempt: %Attempt{waiting: :running}} = state) do
     if Branches.stopped?(state.attempt.branches) do
       send(self(), {:sturdy_check_waiting, state.attempt.handle})
-      put_in(state.attempt.check_scheduled?, true)
+      put_in(state.attempt.waiting, :scheduled)
     else
       state
     end
   end
 
-  defp report_waiting(state), do: state
-
-  defp check_waiting(%{attempt: %Attempt{waiting?: false, branches: branches}} = state) do
-    if Branches.stopped?(branches) do
-      tell(state, {:waiting, waiting_calls(state)})
-      put_in(state.attempt.waiting?, true)
-    else
-      state
-    end
-  end
-
-  defp check_waiting(state), do: state
+  defp schedule_wait_check(state), do: state
 
   defp waiting_calls(state) do
     state.attempt.targets
@@ -779,8 +773,12 @@ defmodule Sturdy.Worker do
          branches
        ) do
     case Callback.ok(fn -> adapter.reply(handle, ref, result) end, "runtime reply/3") do
-      :ok -> {:ok, %{state | attempt: %{state.attempt | branches: branches, waiting?: false}}}
-      {:error, diagnostic} -> fail(state, {:runtime, :reply, diagnostic})
+      :ok ->
+        waiting = if state.attempt.waiting == :scheduled, do: :scheduled, else: :running
+        {:ok, %{state | attempt: %{state.attempt | branches: branches, waiting: waiting}}}
+
+      {:error, diagnostic} ->
+        fail(state, {:runtime, :reply, diagnostic})
     end
   end
 

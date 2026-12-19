@@ -45,16 +45,12 @@ defmodule Sturdy.Preview.Segment do
     * `:current`: the segment hasn't ended.
     * `:same`: the new code continues with the recorded state, or returns
       the recorded value.
-    * `{:different_state, state}`: it continues with a different state or
-      continues where the original program returned.
-    * `{:returned, value}`: it returns where the run continued.
-    * `{:different_value, value}`: it returns another value where the run
-      returned.
-    * `{:raised, message}`: the replacement raised during the preview.
-    * `:not_reached`: it stopped at a call with no recorded outcome,
-      usually a changed request, so its ending is unknown.
-    * `{:crashed, reason}`: the runtime failed, for example by running
-      out of memory, so its ending is unknown.
+    * `:different`: the new code changes the return value or continuation
+      state, switches between returning and continuing, or raises.
+    * `:unknown`: the preview stopped at an unresolved call or the runtime
+      crashed before the program finished.
+
+  Read `outcome` for the value, state, waiting calls, or error.
 
   ## Steps
 
@@ -84,15 +80,7 @@ defmodule Sturdy.Preview.Segment do
   alias Sturdy.Call
   alias Sturdy.Runtime
 
-  @type ending ::
-          :current
-          | :same
-          | {:different_state, Runtime.json_value()}
-          | {:returned, Runtime.json_value()}
-          | {:different_value, Runtime.json_value()}
-          | {:raised, String.t()}
-          | :not_reached
-          | {:crashed, term()}
+  @type ending :: :current | :same | :different | :unknown
 
   @type step ::
           {:call, key :: String.t()}

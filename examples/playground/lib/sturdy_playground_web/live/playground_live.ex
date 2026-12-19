@@ -1,6 +1,7 @@
 defmodule SturdyPlaygroundWeb.PlaygroundLive do
   use SturdyPlaygroundWeb, :live_view
 
+  alias SturdyPlayground.Format
   alias SturdyPlayground.Runs
   alias SturdyPlayground.Services
   alias SturdyPlayground.Tree
@@ -188,7 +189,7 @@ defmodule SturdyPlaygroundWeb.PlaygroundLive do
       Map.new(report.segments, fn segment ->
         overlay = %{
           label: version.label,
-          ending: segment.ending,
+          ending: Format.ending(segment),
           layout: Tree.preview_layout(segment)
         }
 

@@ -3,19 +3,11 @@ defmodule SturdyPlayground.FormatTest do
 
   alias SturdyPlayground.Format
 
-  test "describes every ending a preview can report" do
-    for {ending, text} <- [
-          {:current, "current segment"},
-          {:same, "same ending"},
-          {{:different_state, %{"n" => 2}}, ~s(continues with {"n":2})},
-          {{:returned, "new"}, ~s(returns "new")},
-          {{:different_value, "new"}, ~s(returns "new" instead)},
-          {{:raised, "no"}, "raises no"},
-          {:not_reached, "unknown — waiting for an outcome"},
-          {{:crashed, :oom}, "crashes: :oom"}
-        ] do
-      assert Format.ending(ending) == text
-    end
+  test "distinguishes a wait in the current segment from an unknown ending" do
+    assert Format.ending(%{ending: :current, outcome: {:waiting, []}}) == "current segment"
+
+    assert Format.ending(%{ending: :unknown, outcome: {:waiting, []}}) ==
+             "unknown — waiting for an outcome"
   end
 
   test "describes a call's outcome, or why it has none" do

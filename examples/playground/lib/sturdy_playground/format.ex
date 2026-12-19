@@ -44,15 +44,11 @@ defmodule SturdyPlayground.Format do
   def segment_outcome({:raised, message}), do: "raises #{message}"
   def segment_outcome({:crashed, reason}), do: "crashes: #{inspect(reason)}"
 
-  @doc "A previewed segment's ending compared with the recorded one (`Sturdy.Preview.Segment` `ending`)."
-  def ending(:current), do: "current segment"
-  def ending(:same), do: "same ending"
-  def ending({:different_state, state}), do: "continues with #{compact(state)}"
-  def ending({:returned, value}), do: "returns #{compact(value)}"
-  def ending({:different_value, value}), do: "returns #{compact(value)} instead"
-  def ending({:raised, message}), do: "raises #{message}"
-  def ending(:not_reached), do: "unknown — waiting for an outcome"
-  def ending({:crashed, reason}), do: "crashes: #{inspect(reason)}"
+  @doc "How the preview compares with the recorded ending."
+  def ending(%{ending: :current}), do: "current segment"
+  def ending(%{ending: :same}), do: "same ending"
+  def ending(%{outcome: {:waiting, _calls}}), do: "unknown — waiting for an outcome"
+  def ending(%{outcome: outcome}), do: segment_outcome(outcome)
 
   def time(nil), do: "—"
 
