@@ -24,7 +24,16 @@ defmodule Sturdy.PreviewTest do
         send(run, {:sturdy_call, handle, make_ref(), request})
       end
 
+      if Keyword.has_key?(opts, :exit), do: send(run, {:sturdy_exit, handle, opts[:exit]})
       {:ok, handle}
+    end
+
+    def start(run, _entry, _input, handles: [other, current]) do
+      send(run, {:sturdy_call, other, make_ref(), :invalid})
+      send(run, {:sturdy_exit, other, {:start, :wrong_attempt}})
+      send(run, {:sturdy_exit, other, {:returned, "wrong attempt"}})
+      send(run, {:sturdy_exit, current, {:returned, "current"}})
+      {:ok, current}
     end
 
     def start(_run, _entry, _input, error: reason), do: {:error, reason}
@@ -298,6 +307,7 @@ defmodule Sturdy.PreviewTest do
     for request <- [
           "string timeout",
           "negative timeout",
+          "oversized timeout",
           "atom resource",
           "tuple",
           "oversized integer",
@@ -386,6 +396,7 @@ defmodule Sturdy.PreviewTest do
 
   defp call_request("string timeout"), do: {%{}, [timeout: "5"]}
   defp call_request("negative timeout"), do: {%{}, [timeout: -1]}
+  defp call_request("oversized timeout"), do: {%{}, [timeout: Integer.pow(10, 310)]}
   defp call_request("atom resource"), do: {%{}, [exclusive: :agent]}
   defp call_request("tuple"), do: {%{"invalid" => {:tuple, 1}}, []}
   defp call_request("oversized integer"), do: {%{"large" => Integer.pow(10, 310)}, []}
@@ -527,6 +538,63 @@ defmodule Sturdy.PreviewTest do
 
     assert current(preview).outcome == {:waiting, current(preview).new_calls}
     assert Sturdy.Call.deadline(sibling) == nil
+  end
+
+  test "preview matches runtime handles exactly", ctx do
+    runtime = {OrderedRuntime, handles: [{1.0, nil, []}, {1, nil, []}]}
+
+    opts = [
+      store: ctx.store,
+      run_id: ctx.id,
+      entry: {Programs, :run},
+      program_version: "v1",
+      runtime: runtime
+    ]
+
+    assert {:ok, preview} = Sturdy.preview(opts)
+    assert current(preview).outcome == {:returned, "current"}
+  end
+
+  for {name, options, diagnostic} <- [
+        {"continue before join", [requests: [{:fork, [], 1}, {:continue, [], "skipped"}]],
+         "not running"},
+        {"return before join", [requests: [{:fork, [], 1}], exit: {:returned, "skipped"}],
+         "not running"},
+        {"invalid return value", [requests: [], exit: {:returned, {:bad, 1}}],
+         "invalid program return value"},
+        {"clock arguments", [requests: [{:call, [], "sturdy.now", "oops", []}]],
+         "sturdy.now expects %{}"},
+        {"extra sleep fields",
+         [requests: [{:call, [], "sturdy.sleep", %{"ms" => 1, "extra" => true}, []}]],
+         "sturdy.sleep expects %{\"ms\" => ms}"},
+        {"extra signal fields",
+         [requests: [{:call, [], "sturdy.next_signal", %{"topic" => "go", "extra" => true}, []}]],
+         "sturdy.next_signal expects %{\"topic\" => topic}"},
+        {"nil timeout",
+         [requests: [{:call, [], "sturdy.next_signal", %{"topic" => "go"}, [timeout: nil]}]],
+         "timeout must"},
+        {"nil resource", [requests: [{:call, [], "work", %{}, [exclusive: nil]}]],
+         "exclusive must"},
+        {"invalid UTF-8 in an exception", [requests: [], exit: {:raised, <<255>>}],
+         "invalid runtime exit reason"},
+        {"malformed exit", [requests: [], exit: :invalid], "invalid runtime exit reason"}
+      ] do
+    test "preview and worker reject #{name}", ctx do
+      opts = [
+        store: ctx.store,
+        run_id: ctx.id,
+        entry: {Programs, :run},
+        program_version: "v1",
+        runtime: {OrderedRuntime, unquote(Macro.escape(options))}
+      ]
+
+      assert {:ok, preview} = Sturdy.preview(opts)
+      assert {:raised, message} = current(preview).outcome
+      assert message =~ unquote(diagnostic)
+      {:ok, worker} = Sturdy.Worker.start_link(opts)
+      assert_receive {:sturdy, ^worker, _, {:failed, {:raised, ^message}}}
+      assert {:ok, %{segment: 1, ended: nil}} = Sturdy.journal(ctx.store, ctx.id)
+    end
   end
 
   test "a join cannot replace the child set from its fork", ctx do

@@ -7,14 +7,17 @@ defmodule Sturdy.Runtime do
 
     * `{:sturdy_call, handle, ref, request}` for each
       `t:Sturdy.Runtime.Program.request/0`. The handle identifies the
-      attempt. The worker answers with `reply/3` except when it accepts
-      a `{:continue, [], state}` request. It then calls `stop/1` while
-      the program is still waiting for a reply.
+      attempt. The worker calls `reply/3` to deliver a result. If it
+      accepts a `{:continue, [], state}` request or rejects an invalid
+      request, it calls `stop/1` without replying.
     * `{:sturdy_exit, handle, reason}` once per attempt after a successful
       `start/4`. `reason` is `{:returned, value}` with a normalized JSON
-      value, `{:raised, message}` for a program error, `{:crashed, reason}`
-      for failures such as a sandbox running out of memory, or
-      `{:start, reason}` if asynchronous startup fails.
+      value, `{:raised, message}` for a program error with a UTF-8
+      message, `{:crashed, reason}` for failures such as a sandbox running
+      out of memory, or `{:start, reason}` if asynchronous startup fails.
+      Report a return only after the main branch has received all replies
+      and joined its children. Sturdy treats an early return, an invalid
+      payload, or a malformed exit reason as a program error.
   """
 
   @type handle :: term()

@@ -117,7 +117,7 @@ defmodule Sturdy.Branches do
     %{branches | branch => %{current | status: :running, deps: deps}}
   end
 
-  defp running(branches, branch) do
+  def running(branches, branch) do
     case Map.fetch(branches, branch) do
       {:ok, %{status: :running} = current} -> {:ok, current}
       {:ok, _current} -> {:error, "branch #{inspect(branch)} is not running"}

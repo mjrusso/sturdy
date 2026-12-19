@@ -33,6 +33,22 @@ defmodule Sturdy.ReplayTest do
              Sturdy.Replay.plan(journal, branches, {:continue, [[0, 0]], %{}})
   end
 
+  test "runtime calls must use a supported name and options" do
+    for {name, opts} <- [
+          {"work", [timout: 100]},
+          {"work", [timeout: 10, timeout: 20]},
+          {"sturdy.unknown", []},
+          {"sturdy.now", [timeout: 10]},
+          {"sturdy.sleep", [exclusive: "device"]},
+          {"sturdy.next_signal", [exclusive: "device"]}
+        ] do
+      request = {:call, [], name, %{"ms" => 1, "topic" => "ready"}, opts}
+
+      assert {:error, "invalid runtime request"} =
+               Sturdy.Replay.plan(Journal.new(), Sturdy.Branches.new(), request)
+    end
+  end
+
   test "a saved journal shows which calls a proposed edit reuses or starts", ctx do
     {:ok, nil} = Store.append(ctx.store, "review", ctx.records, nil)
 

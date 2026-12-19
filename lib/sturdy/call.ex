@@ -150,9 +150,13 @@ defmodule Sturdy.Call do
   def kind(_name), do: :call
 
   @doc false
-  def valid_args?(:next_signal, %{"topic" => topic}),
+  def valid_args?(:now, args), do: args == %{}
+
+  def valid_args?(:next_signal, %{"topic" => topic} = args) when map_size(args) == 1,
     do: is_binary(topic) and String.valid?(topic)
 
-  def valid_args?(:sleep, %{"ms" => ms}), do: is_integer(ms) and ms >= 0
-  def valid_args?(kind, _args), do: kind not in [:next_signal, :sleep]
+  def valid_args?(:sleep, %{"ms" => ms} = args) when map_size(args) == 1,
+    do: is_integer(ms) and ms >= 0
+
+  def valid_args?(kind, _args), do: kind == :call
 end

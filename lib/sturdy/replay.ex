@@ -10,6 +10,23 @@ defmodule Sturdy.Replay do
   @enforce_keys [:requester, :entry, :transition]
   defstruct @enforce_keys
 
+  @spec exit_reason(Branches.t(), term()) :: Sturdy.Runtime.exit_reason()
+  def exit_reason(branches, {:returned, value}) do
+    case Branches.running(branches, []) do
+      {:ok, _root} -> {:returned, Sturdy.Runtime.json_return(value)}
+      {:error, message} -> {:raised, message}
+    end
+  rescue
+    error in ArgumentError -> {:raised, Exception.message(error)}
+  end
+
+  def exit_reason(_branches, {:raised, message} = reason) do
+    if Record.string?(message), do: reason, else: {:raised, "invalid runtime exit reason"}
+  end
+
+  def exit_reason(_branches, {tag, _} = reason) when tag in [:start, :crashed], do: reason
+  def exit_reason(_branches, _reason), do: {:raised, "invalid runtime exit reason"}
+
   def plan(journal, branches, request) do
     if valid_request?(request),
       do: plan_request(journal, branches, request),
@@ -19,7 +36,7 @@ defmodule Sturdy.Replay do
   defp valid_request?({:call, branch, name, _args, opts}),
     do:
       Branches.valid_id?(branch) and is_binary(name) and String.valid?(name) and
-        Keyword.keyword?(opts)
+        Keyword.keyword?(opts) and valid_options?(name, opts)
 
   defp valid_request?({:fork, branch, count}),
     do: Branches.valid_id?(branch) and is_integer(count) and count > 0
@@ -31,14 +48,28 @@ defmodule Sturdy.Replay do
   defp valid_request?({:continue, branch, _state}), do: Branches.valid_id?(branch)
   defp valid_request?(_request), do: false
 
+  defp valid_options?(name, opts) do
+    case Call.kind(name) do
+      :call ->
+        not String.starts_with?(name, "sturdy.") and
+          match?({:ok, _}, Keyword.validate(opts, [:timeout, :exclusive]))
+
+      :next_signal ->
+        match?({:ok, _}, Keyword.validate(opts, [:timeout]))
+
+      _ ->
+        opts == []
+    end
+  end
+
   defp valid_children?([]), do: true
   defp valid_children?([branch | rest]), do: Branches.valid_id?(branch) and valid_children?(rest)
   defp valid_children?(_children), do: false
 
   defp plan_request(journal, branches, {:call, branch, name, args, opts}) do
-    with {:ok, timeout} <- timeout(opts[:timeout]),
-         {:ok, resource} <- resource(opts[:exclusive]),
-         {:ok, args} <- normalize_args(args),
+    with {:ok, timeout} <- timeout(Keyword.get(opts, :timeout, :infinity)),
+         {:ok, resource} <- resource(Keyword.fetch(opts, :exclusive)),
+         {:ok, args} <- normalize_payload(args),
          :ok <- validate_args(Call.kind(name), args),
          {:ok, key, position, deps, next_branches} <- Branches.call(branches, branch, name, args),
          stored = Journal.recorded(journal, key),
@@ -81,10 +112,12 @@ defmodule Sturdy.Replay do
          do: {:reply, :ok, branches}
   end
 
-  defp plan_request(_journal, _branches, {:continue, [], state}) do
-    case normalize_args(state) do
-      {:ok, state} -> {:continued, state}
-      {:error, message} -> {:error, "invalid continue_as_new state: " <> message}
+  defp plan_request(_journal, branches, {:continue, [], state}) do
+    with {:ok, _root} <- Branches.running(branches, []) do
+      case normalize_payload(state) do
+        {:ok, state} -> {:continued, state}
+        {:error, message} -> {:error, "invalid continue_as_new state: " <> message}
+      end
     end
   end
 
@@ -160,16 +193,16 @@ defmodule Sturdy.Replay do
   defp clock_result(segment, %{"key" => key, "at" => at}),
     do: Record.result(segment, key, {:ok, at}, [])
 
-  defp timeout(value) when value in [nil, :infinity], do: {:ok, nil}
-  defp timeout(value) when is_integer(value) and value >= 0, do: {:ok, value}
+  defp timeout(:infinity), do: {:ok, nil}
+  defp timeout(value) when is_integer(value) and value >= 0, do: normalize_payload(value)
 
   defp timeout(value),
     do: {:error, "timeout must be a non-negative integer or :infinity, got: #{inspect(value)}"}
 
-  defp resource(nil), do: {:ok, nil}
+  defp resource(:error), do: {:ok, nil}
 
-  defp resource(value) do
-    if is_binary(value) and String.valid?(value),
+  defp resource({:ok, value}) do
+    if Record.string?(value),
       do: {:ok, value},
       else: {:error, "exclusive must be a resource name as a string, got: #{inspect(value)}"}
   end
@@ -183,8 +216,8 @@ defmodule Sturdy.Replay do
        "from #{inspect(stored["exclusive"])} to #{inspect(resource)}"}
   end
 
-  defp normalize_args(args) do
-    {:ok, Key.json(args)}
+  defp normalize_payload(value) do
+    {:ok, Key.json(value)}
   rescue
     exception in ArgumentError -> {:error, Exception.message(exception)}
   end
@@ -193,6 +226,11 @@ defmodule Sturdy.Replay do
     if Call.valid_args?(kind, args), do: :ok, else: invalid_args(kind)
   end
 
-  defp invalid_args(:next_signal), do: {:error, "a signal wait requires a string topic"}
-  defp invalid_args(:sleep), do: {:error, "sleep requires a non-negative integer duration"}
+  defp invalid_args(:now), do: {:error, "sturdy.now expects %{}"}
+
+  defp invalid_args(:next_signal),
+    do: {:error, "sturdy.next_signal expects %{\"topic\" => topic} with a string topic"}
+
+  defp invalid_args(:sleep),
+    do: {:error, "sturdy.sleep expects %{\"ms\" => ms} with a non-negative integer duration"}
 end

@@ -14,7 +14,16 @@ defmodule Sturdy.Runtime.Program do
   @typedoc "The connection from the program to its worker."
   @type channel :: {module(), term()}
 
-  @typedoc "A request from the program to the worker."
+  @typedoc """
+  A request from the program to the worker. External calls accept
+  `:timeout` and `:exclusive`. Omit unused options instead of passing
+  `nil`. Names starting with `sturdy.` are reserved. Built-in calls
+  require these exact argument maps.
+
+    * `sturdy.next_signal` takes `%{"topic" => topic}` and accepts only `:timeout`.
+    * `sturdy.sleep` takes `%{"ms" => ms}` and no options.
+    * `sturdy.now` takes `%{}` and no options.
+  """
   @type request ::
           {:call, Sturdy.Key.branch(), String.t(), term(), keyword()}
           | {:fork, Sturdy.Key.branch(), pos_integer()}

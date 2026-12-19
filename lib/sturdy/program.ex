@@ -15,7 +15,8 @@ defmodule Sturdy.Program do
   Sturdy normalizes inputs, call arguments, outcomes, handler data,
   signals, and return values through JSON. Use UTF-8 strings, numbers,
   atoms, proper lists, and plain maps. Map keys must be strings or atoms
-  other than `nil`. The JSON decoder accepts integers of up to 310 digits.
+  other than `nil`. Integers, including recorded timeouts, can have up to
+  310 digits.
 
   Atom keys become strings. Atom values also become strings except for
   `nil`, `true`, and `false`. For example, `%{status: :approved}`
@@ -35,14 +36,15 @@ defmodule Sturdy.Program do
   in the [journal payload format](#module-journal-payloads). Returns
   `{:ok, value}`, `{:error, reason}`, or `:timeout`. Names beginning with
   `sturdy.` are reserved and raise `ArgumentError`, as do options other
-  than `timeout:` and `exclusive:`.
+  than `timeout:` and `exclusive:`. Neither option accepts `nil`.
 
-  Set `timeout:` to a non-negative integer in milliseconds or `:infinity`
-  for no deadline. Once the deadline passes, the worker can record a
-  timeout. The first recorded outcome wins. Dispatched work can continue
-  after timeout. Run slow work outside `c:Sturdy.Handler.dispatch/2` so the
-  worker can process deadlines and requests from other branches. A recorded
-  call keeps its original deadline on replay.
+  Set `timeout:` to a non-negative integer in milliseconds. Omit it or
+  pass `:infinity` for no deadline.
+  Once the deadline passes, the worker can record a timeout. The first
+  recorded outcome wins. Dispatched work can continue after timeout.
+  Run slow work outside `c:Sturdy.Handler.dispatch/2` so the worker can
+  process deadlines and requests from other branches. A recorded call
+  keeps its original deadline on replay.
 
   Repeated calls with identical names and arguments in one branch match
   by occurrence. If you insert an identical call before a recorded call,
@@ -50,8 +52,10 @@ defmodule Sturdy.Program do
   and give the inserted call distinct arguments. When designing a program,
   include a stable ID in each request that needs its own outcome across edits.
 
-  `exclusive:` names a resource, such as a shared session or file. Within
-  each enclosing `parallel_map`, the first recorded call naming the
+  Set `exclusive:` to a UTF-8 string naming a resource, such as a shared
+  session or file. If you don't need a reservation, omit the option.
+
+  Within each enclosing `parallel_map`, the first recorded call naming the
   resource reserves it for that item's branch and the branches it starts.
   A call on it from another item's branch raises `ArgumentError`. The
   parent can use the resource again when the map returns. Changing
@@ -125,7 +129,7 @@ defmodule Sturdy.Program do
   With `timeout:` set to a non-negative integer in milliseconds, a timeout
   record can resolve the wait after the deadline, and the wait returns
   `:timeout` if that record comes before a signal. The default,
-  `:infinity`, waits without a deadline.
+  `:infinity`, waits without a deadline. Passing `nil` is invalid.
   """
   @spec next_signal(String.t(), keyword()) :: Sturdy.Runtime.json_value() | :timeout
   def next_signal(topic, opts \\ []) when is_binary(topic) do

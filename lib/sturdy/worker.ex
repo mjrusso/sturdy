@@ -112,7 +112,7 @@ defmodule Sturdy.Worker do
 
   | Reason | What happened |
   | --- | --- |
-  | `{:raised, message}` | The program raised an exception. |
+  | `{:raised, message}` | The program raised an exception, or Sturdy rejected a runtime request or exit. |
   | `{:crashed, reason}` | The worker restarted the program after a crash, and it crashed again without adding any journal records. |
   | `{:start, reason}` | The runtime failed to start the program. |
   | `{:claim, :stale_selection}` | The input or version selection kept changing while the worker tried to claim the run. It gave up after three retries. |
@@ -328,6 +328,7 @@ defmodule Sturdy.Worker do
         {:sturdy_exit, handle, reason},
         %{attempt: %Attempt{handle: handle} = attempt} = state
       ) do
+    reason = Replay.exit_reason(attempt.branches, reason)
     finish(ended(%{state | attempt: nil}, attempt, reason))
   end
 

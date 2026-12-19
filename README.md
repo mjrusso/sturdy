@@ -227,10 +227,13 @@ that must keep its outcome across attempts.
 | `parallel_map/2` | Runs one branch per item concurrently and returns results in input order. |
 | `continue_as_new/1` | Ends the run's segment and starts the next one with the given state as input. Doesn't return. |
 
-`call/3` and `next_signal/2` take a `timeout:` in milliseconds. The
-first outcome recorded in the journal wins. A signal can resolve a wait
-after its deadline if it reaches the journal before the timeout record.
-Work already dispatched to a handler may continue after a timeout.
+`call/3` and `next_signal/2` accept a non-negative integer `timeout:` in
+milliseconds. Omit it or pass `:infinity` to wait indefinitely. Passing
+`nil` is invalid.
+
+The first outcome recorded in the journal wins. A signal can resolve a
+wait after its deadline if it reaches the journal before the timeout
+record. Work already dispatched to a handler may continue after a timeout.
 
 Use `now/0` for the clock and call a handler for I/O or random values.
 An unrecorded clock read or random value can make a replay take a

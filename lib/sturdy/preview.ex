@@ -260,9 +260,9 @@ defmodule Sturdy.Preview do
       else: receive_event(state, min(remaining, @max_receive_timeout))
   end
 
-  defp receive_event(state, timeout) do
+  defp receive_event(%{handle: handle, caller_monitor: monitor} = state, timeout) do
     receive do
-      {:sturdy_call, handle, ref, request} when handle == state.handle ->
+      {:sturdy_call, ^handle, ref, request} ->
         case apply_request(state, ref, request) do
           {:ok, state} ->
             if Branches.stopped?(state.branches),
@@ -279,13 +279,13 @@ defmodule Sturdy.Preview do
             error
         end
 
-      {:sturdy_exit, handle, {:start, reason}} when handle == state.handle ->
-        {:error, {:start, reason}}
+      {:sturdy_exit, ^handle, reason} ->
+        case Replay.exit_reason(state.branches, reason) do
+          {:start, _reason} = failure -> {:error, failure}
+          outcome -> {:ok, result(state, outcome)}
+        end
 
-      {:sturdy_exit, handle, reason} when handle == state.handle ->
-        {:ok, result(state, reason)}
-
-      {:DOWN, monitor, :process, _pid, _reason} when monitor == state.caller_monitor ->
+      {:DOWN, ^monitor, :process, _pid, _reason} ->
         exit(:normal)
     after
       timeout -> loop(state)
