@@ -157,12 +157,6 @@ defmodule Sturdy.Worker do
     ]
   end
 
-  defmodule Activation do
-    @moduledoc false
-    @enforce_keys [:token, :timer]
-    defstruct [:token, :timer]
-  end
-
   @typedoc "The payload of a `{:sturdy, worker_pid, run_id, event}` message."
   @type event ::
           {:waiting, [Sturdy.Call.t()]}
@@ -296,14 +290,11 @@ defmodule Sturdy.Worker do
 
   def handle_info({:sturdy_call, _handle, _ref, _request}, state), do: {:noreply, state}
 
-  def handle_info({:sturdy_deadline, key, token, kind}, state) do
-    case state.active[key] do
-      %Activation{token: ^token} ->
-        finish(deadline_reached(state, key, kind))
-
-      _ ->
-        {:noreply, state}
-    end
+  def handle_info({:timeout, timer, {:sturdy_deadline, key, kind}}, state)
+      when is_reference(timer) do
+    if state.active[key] == timer,
+      do: finish(deadline_reached(state, key, kind)),
+      else: {:noreply, state}
   end
 
   def handle_info(:sturdy_notify, state), do: finish(refresh(state))
@@ -404,7 +395,7 @@ defmodule Sturdy.Worker do
 
   defp start_segment(state, input) do
     segment = state.journal.segment + 1
-    Enum.each(state.active, fn {_key, activation} -> cancel_timer(activation) end)
+    Enum.each(state.active, fn {_key, timer} -> cancel_timer(timer) end)
     state = %{state | attempts: 0, active: %{}}
 
     with {:ok, state} <- append(state, [Record.continued(segment, input)]) do
@@ -524,10 +515,7 @@ defmodule Sturdy.Worker do
         append(state, [outcome])
 
       {:activate, deadline} ->
-        token = make_ref()
-        timer = arm(key, token, deadline, now)
-
-        state = put_in(state.active[key], %Activation{token: token, timer: timer})
+        state = put_in(state.active[key], arm(key, deadline, now))
 
         case maybe_dispatch(state, call) do
           {:ok, :pending} ->
@@ -555,16 +543,16 @@ defmodule Sturdy.Worker do
 
   defp maybe_dispatch(_state, _call), do: {:ok, :pending}
 
-  defp arm(_key, _token, nil, _now), do: nil
+  defp arm(_key, nil, _now), do: nil
 
   # Erlang timers must expire by the runtime's end time. A deadline beyond
   # that limit cannot come due in this worker's lifetime.
-  defp arm(key, token, {kind, deadline}, now) do
+  defp arm(key, {kind, deadline}, now) do
     delay = max(deadline - now, 0)
     end_time = System.convert_time_unit(:erlang.system_info(:end_time), :native, :millisecond)
 
     if delay <= end_time - System.monotonic_time(:millisecond) do
-      Process.send_after(self(), {:sturdy_deadline, key, token, kind}, delay)
+      :erlang.start_timer(delay, self(), {:sturdy_deadline, key, kind})
     end
   end
 
@@ -577,15 +565,15 @@ defmodule Sturdy.Worker do
   ## The journal
 
   defp deliver(state, key) do
-    {activation, active} = Map.pop(state.active, key)
-    cancel_timer(activation)
+    {timer, active} = Map.pop(state.active, key)
+    cancel_timer(timer)
     reply_target(%{state | active: active}, key)
   end
 
-  defp cancel_timer(%Activation{timer: timer}) when is_reference(timer),
+  defp cancel_timer(timer) when is_reference(timer),
     do: Process.cancel_timer(timer)
 
-  defp cancel_timer(_activation), do: :ok
+  defp cancel_timer(nil), do: :ok
 
   defp reply_target(%{attempt: nil} = state, _key), do: {:ok, state}
 

@@ -89,7 +89,10 @@ defmodule Sturdy.WorkerTest do
     defp await_deadline_message do
       {:messages, messages} = Process.info(self(), :messages)
 
-      unless Enum.any?(messages, &match?({:sturdy_deadline, _key, _token, :timeout}, &1)) do
+      unless Enum.any?(
+               messages,
+               &match?({:timeout, _timer, {:sturdy_deadline, _key, :timeout}}, &1)
+             ) do
         Process.sleep(1)
         await_deadline_message()
       end
@@ -766,12 +769,11 @@ defmodule Sturdy.WorkerTest do
     end
 
     test "a signal sent after a wait's timeout record goes to the next wait", ctx do
-      start(ctx, :wait, %{timeout: 50})
-      assert_receive_program()
-      assert eventually(fn -> type_recorded?(ctx, "timeout") end)
+      worker = start(ctx, :wait_after_timeout)
+      assert_receive {:sturdy, ^worker, _, {:waiting, [%{position: 1}]}}
 
       :ok = Sturdy.signal(ctx.store, ctx.id, "approval", "for the second")
-      assert_receive {:sturdy, _, _id, {:returned, ["timeout", "for the second"]}}
+      assert_receive {:sturdy, ^worker, _, {:returned, ["timeout", "for the second"]}}
     end
 
     test "a worker that stopped after the deciding record and before the result keeps the decision",
@@ -946,12 +948,12 @@ defmodule Sturdy.WorkerTest do
       second = wait_key(1)
       assert eventually(fn -> Map.has_key?(:sys.get_state(worker).active, first) end)
 
-      assert %{active: %{^first => %{timer: timer}}} = :sys.get_state(worker)
+      assert %{active: %{^first => timer}} = :sys.get_state(worker)
       assert Process.read_timer(timer)
 
-      send(worker, {:sturdy_deadline, first, make_ref(), :timeout})
+      send(worker, {:timeout, make_ref(), {:sturdy_deadline, first, :timeout}})
 
-      assert %{active: %{^first => %{timer: ^timer}}} = :sys.get_state(worker)
+      assert %{active: %{^first => ^timer}} = :sys.get_state(worker)
 
       :ok = Sturdy.signal(ctx.store, ctx.id, "approval", "first answer")
 
@@ -1375,19 +1377,19 @@ defmodule Sturdy.WorkerTest do
 
   describe "sleep" do
     test "keeps its original deadline when the program runs again", ctx do
-      start(ctx, :sleeper, %{ms: 300})
+      worker = start(ctx, :sleeper, %{ms: 1_000})
       program = assert_receive_program()
-      Process.sleep(150)
+      assert_receive {:sturdy, ^worker, _, {:waiting, [%{kind: :sleep, key: key, at: at} = call]}}
+      assert Sturdy.Call.deadline(call) == at + 1_000
+      assert %{active: %{^key => timer}} = :sys.get_state(worker)
+      assert is_reference(timer)
+
       Process.exit(program, :kill)
+      assert_receive {:sturdy, ^worker, _, {:waiting, [^call]}}
+      assert %{active: %{^key => ^timer}} = :sys.get_state(worker)
 
-      assert_receive {:slept, started}, 1_000
-      elapsed = System.system_time(:millisecond) - started
-      assert elapsed >= 300 and elapsed < 420
-      assert_receive {:sturdy, _, _id, {:returned, "done"}}
-
-      assert {:ok, journal} = Sturdy.journal(ctx.store, ctx.id)
-      assert [%{kind: :now}, %{kind: :sleep, at: at} = sleep] = Sturdy.Journal.calls(journal)
-      assert Sturdy.Call.deadline(sleep) == at + 300
+      assert_receive {:sturdy, ^worker, _, {:returned, "done"}}, 3_000
+      assert System.system_time(:millisecond) >= Sturdy.Call.deadline(call)
     end
   end
 

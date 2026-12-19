@@ -20,6 +20,11 @@ defmodule Sturdy.Programs do
     [first, second]
   end
 
+  def wait_after_timeout(input) do
+    report(input)
+    [next_signal("approval", timeout: 0), next_signal("approval")]
+  end
+
   # Calls before and after a parallel_map, in the main branch and in each
   # item.
   def nested_fan_outs(input) do
@@ -92,10 +97,8 @@ defmodule Sturdy.Programs do
   end
 
   def sleeper(%{"ms" => ms} = input) do
-    test = report(input)
-    started = now()
+    report(input)
     sleep(ms)
-    send(test, {:slept, started})
     :done
   end
 

@@ -25,7 +25,6 @@ program = ["Sturdy.Program", "Sturdy.Runtime", "Sturdy.Runtime.Program", "Sturdy
       "Sturdy.Signal",
       "Sturdy.Worker",
       "Sturdy.Worker.Attempt",
-      "Sturdy.Worker.Activation",
       "Sturdy.Runtime.Kettlecorn",
       "Sturdy.Runtime.Kettlecorn.*",
       "Sturdy.Store",
