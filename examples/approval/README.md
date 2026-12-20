@@ -67,3 +67,43 @@ mix run approval.exs check "$edited"
 
 The check reports the line with `DateTime.utc_now/0`. Run
 `mix run approval.exs check` to check the original program.
+
+## Wake a stopped worker
+
+The [wake-up tests](test/wakeup_test.exs) use the same Slap store with a
+shorter program that waits for approval until a deadline. They use Sturdy's
+Process runtime, so you can run them without installing Kettlecorn.
+
+```sh
+mix test test/wakeup_test.exs
+```
+
+One host periodically scans the journals of known runs. It handles stops,
+edits, and starts for each run in order. The tests call `scan/2` explicitly
+and pass the result of each scan to the next.
+
+When a worker reports a wait, the host stops it and remembers the program
+version and call. A later scan resumes the run if the version changes, the
+call gets an outcome, or its deadline passes. Idle runs need no process of
+their own. To reduce the delay before the next scan, the host can also
+check a run when the store reports a write to its journal.
+
+Each program in these tests waits for one call at a time, with a finite
+deadline. For a call without a deadline, wait for an outcome or a change
+in the program version.
+
+For parallel programs, track every call in the worker's `{:waiting, calls}` event.
+Resume the run when any of those calls gets an outcome or reaches its
+deadline.
+
+After a restart, the host replays unfinished runs to find out what the
+current code needs. In one test, an edit replaces a quote request with an
+approval wait. Once approval arrives, `Sturdy.Journal.pending/1` lists only
+the old quote. Waiting for that quote would delay a run that can already
+finish. Replay can dispatch unfinished work again, so handlers must tolerate
+repeated requests.
+
+The host pauses a run if its worker fails or loses ownership. Later scans
+skip it until the host clears that status. The example keeps this status in
+memory. To preserve pauses across restarts, save them with the list of runs
+to scan.

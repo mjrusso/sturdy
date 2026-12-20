@@ -549,6 +549,11 @@ timeout:
    stopping. On a wake-up, read the selected version from the journal and
    start a worker only if the run is unfinished and has no worker.
 
+If your application can find unfinished runs after a restart, it can use
+the journal to recover deadlines and approvals without a separate job
+queue. The [approval example][approval-wakeup] shows how one host can
+periodically check known runs and resume them after an edit or a crash.
+
 ## Preview and apply an edit
 
 To replace the code in the current segment, your store must implement
@@ -838,6 +843,7 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [approval-example]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md
 [playground]: https://github.com/mjrusso/sturdy/blob/main/examples/playground/README.md
 [approval-resume]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#stop-and-resume-the-run
+[approval-wakeup]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#wake-a-stopped-worker
 [approval-clock-check]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#check-an-edited-guest-program
 [slap]: https://hex.pm/packages/slap_streams
 [program-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/program.ex
