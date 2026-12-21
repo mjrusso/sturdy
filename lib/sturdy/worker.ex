@@ -127,8 +127,27 @@ defmodule Sturdy.Worker do
   | `{:runtime, :stop, message}` | The runtime failed to stop at `continue_as_new/1`. The segment remains unfinished. |
 
   Before claiming the run, the worker checks the version, input, and
-  built-in runtime options. An error leaves the current claim intact.
-  The Kettlecorn VM checks its own options when it starts.
+  built-in runtime options. If a check fails, the worker doesn't call
+  `c:Sturdy.Store.claim/3`. The Kettlecorn VM checks its own options when
+  it starts.
+
+  ## Retrying a failed run
+
+  Whether to retry depends on the cause. For example, `{:start, reason}`
+  can mean the runtime is temporarily unavailable or its options are invalid.
+
+  * For `{:claim, :stale_selection}` or a version or input mismatch, reread
+    the journal. Use the selected version and omit `:input` if the journal
+    already contains it.
+  * Fix invalid records, missing handlers, and program errors before
+    restarting. For `{:crashed, reason}`, inspect the crash first. The
+    worker already retried once without making journal progress.
+  * For temporary store, handler, or runtime failures, limit retries and
+    increase the delay between attempts. A handler may have started work
+    before it failed. Reuse the same idempotency key on redispatch.
+
+  If a handler returns `{:error, reason}`, Sturdy records it as the call
+  outcome. Restarting the worker replays that error.
   """
 
   use GenServer, restart: :temporary

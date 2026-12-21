@@ -446,7 +446,7 @@ starting a supervised worker.
 | `{:continued, segment, state}` | The program called `continue_as_new/1`, and the run started `segment` with `state`. The worker keeps running unless `{:next_version, version}` follows. |
 | `{:next_version, version}` | Another version was selected for the segment that just started. Start a worker with that version. |
 | `{:returned, value}` | The run has a recorded return value. |
-| `{:failed, reason}` | Check `reason` before restarting the worker. |
+| `{:failed, reason}` | Check `reason` to decide [whether to restart the worker][worker-retries]. |
 | `:fenced` | A later claim or edit took over the run. |
 
 The worker exits after `{:next_version, version}`, a return, a failure, or
@@ -859,6 +859,7 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [cancel-job]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Handler.html#module-cancelling-a-job
 [runtime-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Runtime.html
 [worker-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Worker.html
+[worker-retries]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Worker.html#module-retrying-a-failed-run
 [process-runtime]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Runtime.Process.html
 [kettlecorn-runtime]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Runtime.Kettlecorn.html
 [check-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Check.html
