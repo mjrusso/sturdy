@@ -28,6 +28,7 @@ program = ["Sturdy.Program", "Sturdy.Runtime", "Sturdy.Runtime.Program", "Sturdy
       "Sturdy.Runtime.Kettlecorn",
       "Sturdy.Runtime.Kettlecorn.*",
       "Sturdy.Store",
+      "Sturdy.StoreContract",
       "Sturdy.Store.*"
     ]
   ],

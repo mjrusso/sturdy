@@ -11,6 +11,7 @@ defmodule Sturdy.MixProject do
       version: @version,
       elixir: "~> 1.20",
       elixirc_paths: elixirc_paths(Mix.env()),
+      dialyzer: [plt_add_apps: [:ex_unit]],
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       description: "Durable Elixir programs with journal replay and edit previews.",
@@ -36,8 +37,7 @@ defmodule Sturdy.MixProject do
     [
       licenses: ["Apache-2.0"],
       links: %{"GitHub" => @source_url, "Website" => @homepage_url},
-      files: ~w(lib priv mix.exs .formatter.exs README.md CHANGELOG.md LICENSE
-           test/support/store_contract.ex)
+      files: ~w(lib priv mix.exs .formatter.exs README.md CHANGELOG.md LICENSE)
     ]
   end
 
@@ -73,6 +73,7 @@ defmodule Sturdy.MixProject do
         Adapters: [
           Sturdy.Store,
           Sturdy.Store.Memory,
+          Sturdy.StoreContract,
           Sturdy.Handler,
           Sturdy.Runtime,
           Sturdy.Runtime.Process,

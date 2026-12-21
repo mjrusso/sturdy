@@ -1,5 +1,3 @@
-Code.require_file("test/support/store_contract.ex", Mix.Project.deps_paths().sturdy)
-
 defmodule ApprovalExample.StoreTest do
   use ExUnit.Case
 

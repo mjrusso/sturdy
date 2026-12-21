@@ -68,9 +68,8 @@ test-package:
       Mix.install([{:sturdy, path: Path.expand("sturdy")}])
       false = Code.ensure_loaded?(Kettlecorn)
       true = File.regular?(Application.app_dir(:sturdy, "priv/guest/runtime.ex"))
-      Code.require_file("sturdy/test/support/store_contract.ex")
       {:ok, pid} = Sturdy.Store.Memory.start_link()
-      Sturdy.StoreContract.check({Sturdy.Store.Memory, pid}, "smoke")
+      :ok = Sturdy.StoreContract.check({Sturdy.Store.Memory, pid}, "smoke")
     '
 
     # The release under test may not be on Hex yet.

@@ -459,21 +459,21 @@ calls from code before an edit that the current program no longer reaches.
 
 ### Test a store adapter
 
-Add this to your application's `test_helper.exs`:
-
-```elixir
-Code.require_file("test/support/store_contract.ex", Mix.Project.deps_paths().sturdy)
-```
-
 Every store must check the program selection generation in `claim/3`,
 even if it doesn't support edits. This count changes when a run starts,
 an edit commits, or a new segment begins. Checking it prevents a worker
 from taking over with an outdated input or version. Use
 `Sturdy.Store.selection_generation/1` to compute it.
 
-Call `Sturdy.StoreContract.check(store, run_id)` with an empty journal to
-test claims and appends. The check also exercises edits when the store
-implements `commit_edit/4`.
+Use [`Sturdy.StoreContract`][store-contract] in an ExUnit test. The checks
+write to the journal, so start with an empty one. They also exercise edits
+if your store implements `commit_edit/4`.
+
+```elixir
+test "the store implements the journal contract", %{store: store, run_id: run_id} do
+  Sturdy.StoreContract.check(store, run_id)
+end
+```
 
 ## Resume a run
 
@@ -853,6 +853,7 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [slap]: https://hex.pm/packages/slap_streams
 [program-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Program.html
 [host-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.html
+[store-contract]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.StoreContract.html
 [store-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Store.html
 [handler-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Handler.html
 [cancel-job]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Handler.html#module-cancelling-a-job
