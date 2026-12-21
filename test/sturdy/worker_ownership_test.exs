@@ -42,21 +42,20 @@ defmodule Sturdy.WorkerOwnershipTest do
       records = [Sturdy.Journal.Record.start("v1", nil), Sturdy.Journal.Record.returned(42)]
 
       before_claim = fn ->
-        send(owner, :claim_attempt)
+        send(owner, {:claim_attempt, self()})
         {:ok, nil} = Memory.append(memory, ctx.id, records, nil)
       end
 
       store = {SharedStore, {memory, before_claim}}
       first = start(ctx, :chain, %{}, store: store)
       assert_receive {:sturdy, ^first, _, {:returned, 42}}
-      assert_received :claim_attempt
-      refute_received :claim_attempt
+      assert_received {:claim_attempt, ^first}
 
       ref = Process.monitor(first)
       assert_receive {:DOWN, ^ref, :process, ^first, _reason}
       second = start(ctx, :chain, %{}, store: store, program_version: "v2")
       assert_receive {:sturdy, ^second, _, {:returned, 42}}
-      refute_received :claim_attempt
+      refute_received {:claim_attempt, _}
     end
 
     test "the first worker records its version and later workers must match it", ctx do

@@ -15,6 +15,8 @@ defmodule Sturdy.StoreContract do
   @doc """
   Use a fresh run ID with an empty journal. The checks leave records in
   the store and require the same process to claim the run several times.
+  If your store uses [reserved epochs](Sturdy.Store.html#module-reserved-epochs),
+  configure it to grant fresh claims for this test.
 
   Returns `:ok` if the checks pass. A failed assertion raises `ExUnit.AssertionError`.
   """

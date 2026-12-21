@@ -16,6 +16,30 @@ defmodule Sturdy.Store do
   commit *fences* earlier epochs: the store then rejects their appends with
   `{:error, :fenced}`, so only one worker writes at a time.
 
+  The worker calls `c:claim/3` in its own process after checking the
+  journal, version, input, and built-in runtime options. Use `self()`
+  to identify the worker. The claim can happen before
+  `Sturdy.Worker.start_link/1` returns the PID. On
+  `{:error, :stale_selection}`, the worker may reread the journal and retry.
+
+  ## Reserved epochs
+
+  A host can reserve an epoch when it takes a scheduled wake-up. The
+  reservation must fence earlier epochs immediately. If the worker never
+  claims it, the host must release it or let it expire.
+
+  In the same operation that checks the program selection generation,
+  verify that the reservation is live and belongs to this worker, then
+  mark it as used. If it's missing, expired, fenced, or already used,
+  return `{:error, :fenced}`. Granting a fresh epoch could let a delayed
+  worker fence its replacement.
+
+  ## Store metadata
+
+  A store can update private metadata, such as an index of runs to resume,
+  atomically with an append, claim, or edit. Exclude that metadata from
+  `c:load/3` results. Updating it alone must leave the journal head unchanged.
+
   ## Program selection generation
 
   The *program selection generation* counts every `start`, `edit`, and
@@ -78,13 +102,16 @@ defmodule Sturdy.Store do
               {:ok, epoch() | nil} | {:error, term()}
 
   @doc """
-  Takes over the run, fences earlier epochs, and returns a non-nil epoch.
-  Compare `generation` with the run's
-  [program selection generation](#module-program-selection-generation) and
-  advance the epoch in one operation serialized with appends, edits, and
-  other claims. On a mismatch, return `{:error, :stale_selection}` and
-  leave the current epoch intact. For a restored journal, initialize the
-  generation from its records before accepting claims.
+  Grants the worker a non-nil epoch. Compare `generation` with the run's
+  [program selection generation](#module-program-selection-generation)
+  and grant the epoch in one operation serialized with appends, edits,
+  and other claims. On a mismatch, return `{:error, :stale_selection}`
+  and leave the current epoch intact. For a restored journal, initialize
+  the generation from its records before accepting claims.
+
+  A fresh claim advances the epoch and fences earlier workers. If the host
+  uses [reserved epochs](#module-reserved-epochs), return the worker's
+  reservation without advancing the epoch again.
 
   Return `{:error, :claimed_elsewhere}` or `{:error, :fenced}` if another
   worker won the claim. Other errors are reported as claim failures.
