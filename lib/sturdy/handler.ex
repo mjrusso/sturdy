@@ -69,18 +69,22 @@ defmodule Sturdy.Handler do
       end
 
       def dispatch(call, jobs) do
-        {:ok, job_id} =
-          Jobs.submit_or_get(jobs, call.args,
-            idempotency_key: call.data["submission"],
-            callback: %{
-              "run_id" => call.run_id,
-              "segment" => call.segment,
-              "call_key" => call.key
-            }
-          )
+        callback = %{
+          "run_id" => call.run_id,
+          "segment" => call.segment,
+          "call_key" => call.key
+        }
 
-        :ok = Sturdy.put_data(call, %{"job_id" => job_id})
-        Jobs.outcome(jobs, job_id)
+        opts = [idempotency_key: call.data["submission"], callback: callback]
+
+        case Jobs.submit_or_get(jobs, call.args, opts) do
+          {:ok, job_id} ->
+            :ok = Sturdy.put_data(call, %{"job_id" => job_id})
+            Jobs.outcome(jobs, job_id)
+
+          {:error, :cancelled} ->
+            {:error, "cancelled"}
+        end
       end
 
       def job_finished(store, callback, outcome) do
@@ -95,6 +99,34 @@ defmodule Sturdy.Handler do
   The callback passes `{:ok, value}` or `{:error, reason}` as `outcome`.
   If submission succeeds but recording the job ID fails, the next dispatch
   uses the same submission key to recover the job.
+
+  ## Cancelling a job
+
+  Ask the job service to cancel the job by its saved ID or submission key.
+  If the job already finished, report its actual outcome. If the service
+  confirms cancellation, you can report it as an ordinary error with
+  `Sturdy.complete(call, {:error, "cancelled"})`. The first outcome in the
+  journal still wins, including a timeout.
+
+  A cancellation request can reach the service before the original
+  submission. Don't treat "job not found" as confirmation that the job
+  won't start. For example, the service can record the cancellation
+  under `call.data["submission"]` and reject later submissions with
+  that key. In the example above, `dispatch/2` translates the service's
+  `{:error, :cancelled}` response into the call outcome `{:error, "cancelled"}`.
+
+  An agent might finish a reply while you cancel its turn.
+  To prevent a cancelled turn from posting, the conversation service must
+  check the turn's status and save the reply in one atomic operation.
+  A separate check can miss a cancellation just before the write.
+
+  If cancellation must survive a host crash, save the request in a durable
+  job queue. On retry, check whether the job has finished or been cancelled.
+  If so, report that outcome to Sturdy. If the job is still running, retry
+  cancellation only if the service supports safe retries with the same ID.
+
+  Deliver cancellation requests independently of the worker. After a
+  timeout or an edit, Sturdy may never dispatch the call again.
 
   ## Dependency IDs
 

@@ -354,8 +354,9 @@ in [`Sturdy.Handler`][handler-api] for both techniques and the optional
 `prepare/2` callback.
 
 Stopping a worker, timing out a call, or editing the program to remove
-the call doesn't cancel work the handler already started. If you need
-to cancel a job, use the job service's cancellation API.
+the call doesn't cancel work the handler already started. To
+[cancel a job][cancel-job], ask the job service to stop it. Wait for
+confirmation before reporting cancellation to Sturdy.
 
 ### Retry a failed call
 
@@ -850,6 +851,7 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [host-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy.ex
 [store-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/store.ex
 [handler-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/handler.ex
+[cancel-job]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/handler.ex
 [runtime-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/runtime.ex
 [worker-api]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/worker.ex
 [process-runtime]: https://github.com/mjrusso/sturdy/blob/main/lib/sturdy/runtime/process.ex
