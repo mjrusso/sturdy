@@ -122,6 +122,34 @@ defmodule Sturdy.Store do
   @optional_callbacks commit_edit: 4
 
   @doc """
+  Builds a result record for an external call without writing it to the
+  journal. Use this to save the outcome and update application data in
+  one transaction.
+
+  Pass the recorded call's segment and key and either `{:ok, value}` or
+  `{:error, reason}` with a [journal payload](Sturdy.Program.html#module-journal-payloads).
+  Invalid arguments return `{:error, :invalid_completion}`. This function
+  doesn't check whether the call exists or notify a worker.
+
+  Append the record in the same order and with the same visibility as
+  an outside append. For ordinary completions, use `Sturdy.complete/3`.
+  """
+  @spec completion(pos_integer(), String.t(), term()) ::
+          {:ok, journal_record()} | {:error, :invalid_completion}
+  def completion(segment, key, outcome)
+      when is_integer(segment) and segment > 0 and is_binary(key) do
+    if String.valid?(key) do
+      {:ok, Record.completion(%{segment: segment, key: key}, outcome, [])}
+    else
+      {:error, :invalid_completion}
+    end
+  rescue
+    ArgumentError -> {:error, :invalid_completion}
+  end
+
+  def completion(_, _, _), do: {:error, :invalid_completion}
+
+  @doc """
   Optional. Appends the `edit` record if the journal head equals `cursor`,
   a cursor returned by `c:load/3`. Compare the cursor, append the record,
   fence all earlier epochs, and advance the

@@ -22,8 +22,9 @@ matching calls.
   includes an in-memory store and runs trusted programs in the host BEAM.
   The optional Kettlecorn runtime checks programs for replay and runs
   them in a sandbox.
-- Adapter authors can use `Sturdy.StoreContract.check/2` in ExUnit tests
-  to verify their store implements the journal contract.
+- Store adapters can build completion records to write alongside
+  application data. Use `Sturdy.StoreContract.check/2` to test an adapter
+  in ExUnit.
 
 The [quickstart](README.md#quickstart) walks through fixing a failed run.
 The [playground][playground] lets you try edits in the browser. The

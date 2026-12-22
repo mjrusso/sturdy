@@ -1,6 +1,13 @@
 defmodule Sturdy.StoreTest do
   use ExUnit.Case, async: true
 
+  test "completion validates a stored outcome without a live worker" do
+    assert {:ok, %{"segment" => 3, "key" => "k", "error" => "lost"}} =
+             Sturdy.Store.completion(3, "k", {:error, "lost"})
+
+    assert {:error, :invalid_completion} = Sturdy.Store.completion(3, "k", {:ok, self()})
+  end
+
   test "claims ignore selections after the first return, even across batches" do
     {:ok, memory} = Sturdy.Store.Memory.start_link()
     edit = %{"type" => "edit", "program_version" => "v2"}

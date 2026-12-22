@@ -417,6 +417,10 @@ journal while a run's worker is running or stopped.
   read an earlier segment as it was when it ended.
 - `journals/2` returns all segments in order with one store read.
 
+If your store needs to save an external call's outcome and update
+application data in one transaction, use [`Sturdy.Store.completion/3`][completion]
+to build the record. Your store writes it and arranges to wake the run.
+
 Each journal lists the versions selected for that segment in `versions`.
 Each entry pairs a version label with the index of the record that
 selected it. The `ended` field is `nil` until the segment continues as new
@@ -854,6 +858,7 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [program-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Program.html
 [host-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.html
 [store-contract]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.StoreContract.html
+[completion]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Store.html#completion/3
 [store-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Store.html
 [handler-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Handler.html
 [cancel-job]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Handler.html#module-cancelling-a-job
