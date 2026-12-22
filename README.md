@@ -470,9 +470,10 @@ an edit commits, or a new segment begins. Checking it prevents a worker
 from taking over with an outdated input or version. Use
 `Sturdy.Store.selection_generation/1` to compute it.
 
-Use [`Sturdy.StoreContract`][store-contract] in an ExUnit test. The checks
-write to the journal, so start with an empty one. They also check `commit_edit/4`
-and `park/5` if your store implements them.
+Use [`Sturdy.StoreContract`][store-contract] in an ExUnit test. Start with
+an empty journal and make sure no other process claims or writes to the
+run during the test. The checks also cover `commit_edit/4` and `park/5`
+if your store implements them.
 
 ```elixir
 test "the store implements the journal contract", %{store: store, run_id: run_id} do

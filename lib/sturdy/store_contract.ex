@@ -14,8 +14,10 @@ defmodule Sturdy.StoreContract do
   alias Sturdy.Store
 
   @doc """
-  Use a fresh run ID with an empty journal. The checks leave records in
-  the store and require the same process to claim the run several times.
+  Use a fresh run ID with an empty journal. No other process should write
+  to the run or claim it during the test. The checks leave records in the store.
+
+  The test process claims the run several times.
   If your store uses [reserved epochs](Sturdy.Store.html#module-reserved-epochs),
   configure it to grant fresh claims for this test.
 
