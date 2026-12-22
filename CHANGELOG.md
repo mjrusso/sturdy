@@ -22,7 +22,8 @@ matching calls.
   includes an in-memory store and runs trusted programs in the host BEAM.
   The optional Kettlecorn runtime checks programs for replay and runs
   them in a sandbox.
-- Store adapters can build completion records to write alongside
+- Store adapters can save a run's blocking calls and release its claim in
+  one operation. They can also build completion records to write alongside
   application data. Use `Sturdy.StoreContract.check/2` to test an adapter
   in ExUnit.
 

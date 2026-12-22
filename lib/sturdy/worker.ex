@@ -54,6 +54,8 @@ defmodule Sturdy.Worker do
     * `{:waiting, calls}`: every unfinished branch is waiting for a
       call's outcome. `calls` holds a `Sturdy.Call` for each. See
       [When the program waits](#module-when-the-program-waits).
+    * `:parked`: the store saved the wait and released the claim.
+      The worker stops.
     * `{:continued, segment, state}`: the program called
       `Sturdy.Program.continue_as_new/1`, and the run started segment
       `segment` with `state` as its input. The worker keeps running, unless
@@ -80,10 +82,14 @@ defmodule Sturdy.Worker do
 
   ## When the program waits
 
-  Once all unfinished branches are waiting, the worker sends
-  `{:waiting, calls}`. The list contains the recorded calls blocking
-  progress, ordered by branch and position. Match on `kind` and `args`
-  to find a particular call, such as
+  Once all unfinished branches are waiting, the worker collects the calls
+  blocking progress in branch and position order. If the store implements
+  `c:Sturdy.Store.park/5`, the worker passes those calls to the store.
+  On success, it sends `:parked` to the owner and exits normally.
+
+  Without `c:Sturdy.Store.park/5`, the worker stays alive and sends
+  `{:waiting, calls}` to the owner. Match on `kind` and `args` to find a
+  particular call, such as
   `%Sturdy.Call{kind: :next_signal, args: %{"topic" => "approval"}}`.
 
   The worker reports each new wait, including waits on a new attempt.
@@ -119,7 +125,7 @@ defmodule Sturdy.Worker do
   | `{:claim, reason}` | The worker couldn't claim the run. |
   | `{:program_version_mismatch, supplied, selected}` | The supplied version differs from the version selected for the unfinished run. |
   | `{:input_mismatch, supplied, recorded}` | The supplied input differs from the input recorded for the unfinished first segment. |
-  | `{:store, operation, reason}` | The worker couldn't read or write the journal. |
+  | `{:store, operation, reason}` | The worker couldn't read or write the journal or park the run. |
   | `{:journal, message}` | The journal contains invalid metadata. |
   | `{:handler, callback, message}` | The handler failed during `prepare/2` or `dispatch/2`. |
   | `{:no_handler, name}` | The worker needed to dispatch an external call but had no handler. |
@@ -177,6 +183,7 @@ defmodule Sturdy.Worker do
           | {:next_version, String.t()}
           | {:returned, Sturdy.Runtime.json_value()}
           | {:failed, failure()}
+          | :parked
           | :fenced
 
   @typedoc "The reason in a `{:failed, reason}` event. See [Why a worker stops](#module-why-a-worker-stops)."
@@ -187,7 +194,7 @@ defmodule Sturdy.Worker do
           | {:claim, term()}
           | {:program_version_mismatch, String.t(), String.t()}
           | {:input_mismatch, Sturdy.Runtime.json_value(), Sturdy.Runtime.json_value()}
-          | {:store, :load | :append, term()}
+          | {:store, :load | :append | :park, term()}
           | {:journal, String.t()}
           | {:handler, :prepare | :dispatch, String.t()}
           | {:no_handler, String.t()}
@@ -352,8 +359,7 @@ defmodule Sturdy.Worker do
         %{attempt: %Attempt{handle: handle, waiting: :scheduled}} = state
       ) do
     if Branches.stopped?(state.attempt.branches) do
-      tell(state, {:waiting, waiting_calls(state)})
-      {:noreply, put_in(state.attempt.waiting, :reported)}
+      wait_for_calls(state, waiting_calls(state))
     else
       {:noreply, put_in(state.attempt.waiting, :running)}
     end
@@ -732,6 +738,38 @@ defmodule Sturdy.Worker do
   end
 
   defp schedule_wait_check(state), do: state
+
+  defp wait_for_calls(%{store: {module, config}} = state, calls) do
+    now = System.system_time(:millisecond)
+
+    cond do
+      not function_exported?(module, :park, 5) ->
+        tell(state, {:waiting, calls})
+        {:noreply, put_in(state.attempt.waiting, :reported)}
+
+      # A zero-delay timer can arrive after the wait check on every replay.
+      Enum.any?(calls, &(Sturdy.Call.deadline(&1) <= now)) ->
+        {:noreply, put_in(state.attempt.waiting, :running)}
+
+      true ->
+        result =
+          Callback.invoke(fn ->
+            module.park(config, state.id, state.epoch, state.cursor, calls)
+          end)
+
+        finish(park_result(state, result))
+    end
+  end
+
+  defp park_result(state, {:ok, :ok}), do: {:stop, :parked, state}
+  defp park_result(state, {:ok, {:error, :fenced}}), do: {:stop, :fenced, state}
+
+  defp park_result(state, {:ok, {:error, :stale_cursor}}),
+    do: refresh(put_in(state.attempt.waiting, :running))
+
+  defp park_result(state, {:ok, {:error, reason}}), do: fail(state, {:store, :park, reason})
+  defp park_result(state, {:error, reason}), do: fail(state, {:store, :park, reason})
+  defp park_result(state, _), do: fail(state, {:store, :park, :invalid_result})
 
   defp waiting_calls(state) do
     state.attempt.targets

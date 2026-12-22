@@ -447,15 +447,16 @@ starting a supervised worker.
 | Event | Meaning |
 | --- | --- |
 | `{:waiting, calls}` | Every unfinished branch is waiting for an outcome. The event lists the calls that blocked progress at that moment. |
+| `:parked` | The store saved the blocking calls and released the claim. The worker sends this event in place of `{:waiting, calls}`. |
 | `{:continued, segment, state}` | The program called `continue_as_new/1`, and the run started `segment` with `state`. The worker keeps running unless `{:next_version, version}` follows. |
 | `{:next_version, version}` | Another version was selected for the segment that just started. Start a worker with that version. |
 | `{:returned, value}` | The run has a recorded return value. |
 | `{:failed, reason}` | Check `reason` to decide [whether to restart the worker][worker-retries]. |
 | `:fenced` | A later claim or edit took over the run. |
 
-The worker exits after `{:next_version, version}`, a return, a failure, or
-a fencing event. Monitor it and wait for `:DOWN` before starting a
-replacement on the same node.
+The worker exits after `:parked`, `{:next_version, version}`, a return,
+a failure, or a fencing event. Monitor it and wait for `:DOWN` before
+starting a replacement on the same node.
 
 Use the waiting event to see what's blocking the current attempt.
 `Sturdy.Journal.pending/1` lists every call without an outcome, including
@@ -470,8 +471,8 @@ from taking over with an outdated input or version. Use
 `Sturdy.Store.selection_generation/1` to compute it.
 
 Use [`Sturdy.StoreContract`][store-contract] in an ExUnit test. The checks
-write to the journal, so start with an empty one. They also exercise edits
-if your store implements `commit_edit/4`.
+write to the journal, so start with an empty one. They also check `commit_edit/4`
+and `park/5` if your store implements them.
 
 ```elixir
 test "the store implements the journal contract", %{store: store, run_id: run_id} do
@@ -532,10 +533,14 @@ new run ID to start over.
 
 ### Resume a supervised worker after a long wait
 
-A run that waits for days doesn't need a running worker. Your application
-can stop the worker while the run waits and start a new one when an outcome
-arrives or a deadline passes. For example, an approval run with a 24-hour
-timeout:
+A run that waits for days doesn't need a running worker. If your store
+implements [`park/5`][park], the worker asks it to save the blocking calls
+and release the claim in one operation. On success, the worker reports
+`:parked` and exits. Your application must restart the run when an outside
+writer appends to the journal or the earliest deadline passes.
+
+Without `park/5`, your application can manage the wait itself. For example,
+here's how to handle an approval with a 24-hour timeout:
 
 1. Start the worker with
    `DynamicSupervisor.start_child(supervisor, {Sturdy.Worker, options})` and
@@ -858,6 +863,7 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [program-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Program.html
 [host-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.html
 [store-contract]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.StoreContract.html
+[park]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Store.html#c:park/5
 [completion]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Store.html#completion/3
 [store-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Store.html
 [handler-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Handler.html

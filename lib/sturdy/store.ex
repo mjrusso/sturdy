@@ -119,7 +119,31 @@ defmodule Sturdy.Store do
   @callback claim(config :: term(), run_id :: term(), generation :: non_neg_integer()) ::
               {:ok, epoch()} | {:error, term()}
 
-  @optional_callbacks commit_edit: 4
+  @doc """
+  Optional. Saves the calls blocking the run so the worker can stop.
+
+  In one atomic operation, check that `epoch` is current and `cursor` still
+  points to the journal head, save the blocking calls, and release the claim.
+  Return `:ok` to have the worker report `:parked` and exit. Reject subsequent
+  appends with that epoch.
+
+  If the worker lost its claim, return `{:error, :fenced}`. If only the head
+  changed, return `{:error, :stale_cursor}` and leave the claim intact.
+  The worker reads the new records and retries if it's still waiting.
+
+  The host must wake a parked run on outside appends. If any blocking
+  calls have a deadline, also schedule a wake-up for the earliest one.
+  Use `Sturdy.Call.deadline/1` to read each deadline. The host must be able
+  to recover these wake-ups even if it crashes before receiving `:parked`.
+  """
+  @callback park(
+              config :: term(),
+              run_id :: term(),
+              epoch :: epoch(),
+              cursor :: term(),
+              calls :: [Sturdy.Call.t()]
+            ) :: :ok | {:error, term()}
+  @optional_callbacks commit_edit: 4, park: 5
 
   @doc """
   Builds a result record for an external call without writing it to the
