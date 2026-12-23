@@ -2,23 +2,31 @@
 
 # Sturdy
 
-Sturdy is a durable execution library for Elixir. A program can wait
-days for approval, survive a deploy, and resume with the same input and
-recorded results. You can fix a failed run or change the code while it waits.
+Sturdy is a durable execution library for Elixir. It lets you write
+programs that can wait days for approval, survive a deploy, and resume
+with the same input and recorded results. You can even fix a program
+after it fails or change its code while it waits.
 
 Sturdy runs inside your Elixir application. You write the program as an
-Elixir function using `Sturdy.Program`. Your application starts a worker to
-run it, handles external calls, and provides storage for a journal. Trusted
-programs run in your BEAM. For untrusted code, use a
+Elixir function using `Sturdy.Program`. Trusted programs run in your BEAM.
+For untrusted code, use a
 [Kettlecorn sandbox](#run-a-program-in-a-kettlecorn-sandbox).
 
-A run can outlive its worker. The worker records calls, outcomes, and
-signals in the journal. It doesn't save the call stack or local variables.
-When a new worker resumes the run, it executes the program from the top
-and reuses recorded outcomes for matching calls.
+Your application starts a Sturdy worker to run the program. You write
+handlers for external work, such as fetching a quote or sending an email.
 
-If a call's outcome is missing, Sturdy may dispatch it again. Use an
-idempotency key for work with side effects.
+Each execution of a program is called a **run**. Sturdy records the run's
+input, program version, calls, outcomes, and signals in a **journal**.
+Your application provides storage for the journal.
+
+A run can outlive its worker. When your application starts a new worker
+for the same run, the worker executes the program from the top and reuses
+recorded outcomes for matching calls. Sturdy doesn't save the call stack
+or local variables.
+
+If an external call has no recorded outcome, Sturdy may ask your
+application to perform the work again. Use an idempotency key for work
+with side effects.
 
 Suppose a purchase program gets a quote, waits for approval, and then
 fails while formatting the result. You can fix the code and resume the

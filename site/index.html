@@ -77,24 +77,31 @@
       <h1><img src="assets/sturdy.png" width="1280" height="640" alt="Sturdy. Pause, edit, and resume Elixir programs." /></h1>
 
       <p>
-        Sturdy is a durable execution library for Elixir. A program can
-        wait days for approval, survive a deploy, and resume with the
-        same input and recorded results. You can fix a failed run or
-        change the code while it waits.
+        Sturdy is a durable execution library for Elixir. It lets you
+        write programs that can wait days for approval, survive a deploy,
+        and resume with the same input and recorded results. You can even
+        fix a program after it fails or change its code while it waits.
       </p>
 
       <p>
-        Sturdy runs inside your Elixir application. Your application
-        starts a worker to run the program, handles external calls, and
-        provides storage for a journal.
+        Sturdy runs inside your Elixir application. Your application starts
+        a Sturdy worker to run the program. You write handlers for external
+        work, such as fetching data or emailing a report.
+      </p>
+
+      <p>
+        Each execution of a program is called a <strong>run</strong>.
+        Sturdy records the run's input, program version, calls, outcomes,
+        and signals in a <strong>journal</strong>. Your application provides
+        storage for the journal.
       </p>
 
       <p>
         <a href="https://github.com/mjrusso/sturdy#runs-and-workers">A run can outlive its worker.</a>
-        The worker records calls, outcomes, and signals in the journal.
-        When a new worker
-        <a href="https://github.com/mjrusso/sturdy#resume-a-run">resumes the run</a>,
-        it executes the program from the top and reuses recorded outcomes for
+        When your application
+        <a href="https://github.com/mjrusso/sturdy#resume-a-run">starts a new worker for the same run</a>,
+        the worker executes the program from the top and reuses recorded
+        outcomes for
         <a href="https://github.com/mjrusso/sturdy#keep-call-identities-stable">matching calls</a>.
       </p>
 
