@@ -79,25 +79,45 @@
       <p>
         Sturdy is a durable execution library for Elixir. A program can
         wait days for approval, survive a deploy, and resume with the
-        same input and recorded results.
+        same input and recorded results. You can fix a failed run or
+        change the code while it waits.
       </p>
 
       <p>
         Sturdy runs inside your Elixir application. Your application
-        starts a worker to run the program and provides storage for a
-        journal. The worker records calls and their results in the journal
-        alongside signals from your application. If the worker stops, a
-        new worker can run the program from the top and reuse recorded
-        results for matching calls. If a deploy interrupts a report, the
-        program can rebuild it from the data it already fetched.
+        starts a worker to run the program, handles external calls, and
+        provides storage for a journal.
       </p>
 
       <p>
-        You can fix a failed run or change the code while it waits.
-        When you <a href="https://github.com/mjrusso/sturdy#preview-and-apply-an-edit">preview an edit</a>,
-        Sturdy runs the new code against a copy of the journal. If a call
-        needs a new result, the preview reports the call without
-        dispatching it.
+        <a href="https://github.com/mjrusso/sturdy#runs-and-workers">A run can outlive its worker.</a>
+        The worker records calls, outcomes, and signals in the journal.
+        When a new worker
+        <a href="https://github.com/mjrusso/sturdy#resume-a-run">resumes the run</a>,
+        it executes the program from the top and reuses recorded outcomes for
+        <a href="https://github.com/mjrusso/sturdy#keep-call-identities-stable">matching calls</a>.
+      </p>
+
+      <p>
+        For example, if a deploy interrupts a report, the program can
+        rebuild it from the data it already fetched.
+      </p>
+
+      <p>
+        If the email service sends the report but the worker stops before
+        recording the result, the next worker may ask to send it again.
+        Use the same
+        <a href="https://github.com/mjrusso/sturdy#handle-repeated-dispatches">idempotency key</a>
+        on each attempt so the email service can recognize the retry and
+        avoid sending the report twice.
+      </p>
+
+      <p>
+        You can
+        <a href="https://github.com/mjrusso/sturdy#preview-and-apply-an-edit">preview an edit</a>
+        before applying it. Sturdy runs the new code against a copy of the
+        journal. If a call needs a new result, the preview reports the call
+        without dispatching it.
       </p>
 
       <p>
@@ -109,19 +129,11 @@
         to take effect when the next segment begins.
       </p>
 
-      <p>
-        Your application handles external calls, such as emailing the
-        report. A worker can stop after the email goes out but before
-        it records the result. The next worker may ask to send it again.
-        Use the same idempotency key on each attempt so the email service
-        can recognize the retry and avoid sending the report twice.
-      </p>
-
       <h2>Getting started</h2>
       <ul>
         <li><a href="https://github.com/mjrusso/sturdy#quickstart">Fix and resume a failed run</a></li>
         <li><a href="https://github.com/mjrusso/sturdy/blob/main/examples/playground/README.md">Run and edit programs in the browser playground</a></li>
-        <li><a href="https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md">Edit and resume an approval run across BEAMs</a></li>
+        <li><a href="https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md">Resume an edited run after an application restart</a></li>
         <li><a href="https://github.com/mjrusso/sturdy#integrate-sturdy">Integrate Sturdy into an application</a></li>
         <li><a href="https://github.com/mjrusso/sturdy#run-a-program-in-a-kettlecorn-sandbox">Run untrusted programs in a Kettlecorn sandbox</a></li>
       </ul>
