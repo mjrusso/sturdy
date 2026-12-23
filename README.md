@@ -19,10 +19,10 @@ Each execution of a program is called a **run**. Sturdy records the run's
 input, program version, calls, outcomes, and signals in a **journal**.
 Your application provides storage for the journal.
 
-A run can outlive its worker. When your application starts a new worker
-for the same run, the worker executes the program from the top and reuses
-recorded outcomes for matching calls. Sturdy doesn't save the call stack
-or local variables.
+A run can outlive its worker. To resume an unfinished run, your
+application starts a new worker. It runs the program from the top and
+reuses recorded outcomes for matching calls. Sturdy doesn't save the
+call stack or local variables.
 
 If an external call has no recorded outcome, Sturdy may ask your
 application to perform the work again. Use an idempotency key for work
@@ -59,23 +59,20 @@ for the program, host, and adapter interfaces.
 
 ## Quickstart
 
-The purchase program fails after receiving approval. You'll preview a
-fix, then start a new worker to finish the same run with the original
-quote and approval.
+In this example, the purchase program fails after receiving approval.
+You'll preview a fix, then start a new worker to finish the same run
+with the original quote and approval.
 
-You need Elixir 1.20 or later. The script installs Sturdy from Hex.
-You don't need a Mix project or any external services.
-
-Copy the three Elixir blocks below into `quickstart.exs` in order, then
-run `elixir quickstart.exs`.
+Copy the four Elixir blocks below into `quickstart.exs` in order. The
+script installs Sturdy from Hex. You don't need a Mix project or any
+external services.
 
 ### Define the program and handler
 
 `Purchase.run/1` is the program. It requests a price with
-`Sturdy.Program.call/3` and waits for an approval with
-`Sturdy.Program.next_signal/2`. The `Shop` handler runs in the host and
-answers the price request. It prints `Pricing notebook` each time it does
-that work.
+`Sturdy.Program.call/3` and waits for approval with
+`Sturdy.Program.next_signal/2`. The `Shop` handler prints
+`Pricing notebook` each time it looks up the price.
 
 ```elixir
 Mix.install([{:sturdy, "~> 0.1.0"}])
@@ -156,7 +153,7 @@ same BEAM.
 
 Keep the run ID, store, and handler. Change the entry function and
 version label, then preview the fix. Check that the preview returns the
-expected result without making any new calls. Commit the edit and start
+expected result and lists no new calls. Commit the edit and start
 a worker with the same options you previewed.
 
 ```elixir
@@ -183,7 +180,21 @@ IO.inspect(current.new_calls, label: "new_calls")
 IO.puts(result)
 ```
 
-The script prints the original error and the result after the fix.
+### Inspect the journal
+
+At the end of the script, read the journal and print each call's name,
+arguments, and outcome.
+
+```elixir
+{:ok, journal} = Sturdy.journal(store, "purchase-1")
+
+for call <- Sturdy.Journal.calls(journal) do
+  IO.inspect({call.name, call.args, call.outcome})
+end
+```
+
+Run `elixir quickstart.exs`. The script prints the original error, the
+preview, the result after the fix, and the two recorded calls.
 
 ```text
 Pricing notebook
@@ -193,27 +204,32 @@ Pricing notebook
 outcome: {:returned, "notebook at $12: approved"}
 new_calls: []
 notebook at $12: approved
+{"quote", %{"item" => "notebook"}, {:ok, 12}}
+{"sturdy.next_signal", %{"topic" => "approval"}, {:ok, "approved"}}
 ```
 
-`Pricing notebook` prints once. The new worker starts
-`FixedPurchase.run/1` from the top and uses the journal to answer both the
-quote request and the approval wait.
+`Pricing notebook` prints only once. The replacement worker replays
+both calls using the recorded price and approval. It never asks `Shop`
+for another quote.
 
-The quickstart keeps the journal in memory, so it lasts only as long as the
-script. To resume a run after an application restart, follow
-[Stop and resume the run][approval-resume] in the approval example.
+The quickstart stores the journal in memory. It disappears when the
+script exits. The [approval example][approval-resume] shows how to save
+the journal and resume a run after restarting the application.
+
+The [playground][playground] shows calls as a tree and lets you browse
+individual records in journal order.
 
 ## Concepts
 
 ### Runs and workers
 
-In the quickstart, the first worker stops and a second worker finishes
-the same **run**, `"purchase-1"`. Both use the same **journal**, which
-holds the run's input, program version, calls, signals, and outcomes.
+A **worker** is an Elixir process that starts the program, records new
+calls in the journal, and looks up outcomes for matching calls. Each
+pass through the program is an **attempt**.
 
-A **worker** starts the program and records what happens. Each pass
-through the program is an **attempt**. Running the program again against
-its journal is **replay**. One run can span several attempts and workers.
+In the quickstart, two workers make two attempts at the same **run**,
+`"purchase-1"`. The second worker runs the fixed code from the top and
+reuses the outcomes recorded during the first attempt. This is **replay**.
 
 A worker **claims** an unfinished run at startup. If the run has already
 returned, the worker reports the saved value without claiming it.
