@@ -374,10 +374,16 @@ or every segment with `Sturdy.journals/2`.
 
 Pass `run_id:`, `entry: {module, function}`, `program_version:`, and
 `store: {module, config}` to [`Sturdy.Worker.start_link/1`][worker-api].
-The first worker records `input:` as a [journal payload][payloads].
-The program receives the normalized value. For example, `%{item: "notebook"}`
-becomes `%{"item" => "notebook"}`. Keep secrets out of the journal.
-Use stable references such as record IDs.
+
+For a new run, `input:` defaults to `nil`. The worker records the input
+as a [journal payload][payloads] and passes the normalized value to the
+program. For example, `%{item: "notebook"}` becomes
+`%{"item" => "notebook"}`. Keep secrets out of the journal. Use stable
+references such as record IDs.
+
+Each run has its own journal. A store can hold many runs, and you
+choose how to organize their records. The store must preserve record
+order within each run.
 
 Implement [`Sturdy.Store`][store-api] to keep the journal across host
 restarts. Sturdy includes an in-memory store for tests, and the
@@ -469,9 +475,10 @@ payment service's idempotency key for all three attempts.
 Your application can use [`Sturdy`][host-api] to send signals, complete
 calls, and read the journal even when the worker has stopped.
 
-- `signal/5` sends a value to a topic. If no call is waiting on that topic,
-  the unfinished run buffers the signal. To retry a send, reuse the same
-  `id:`, topic, and value.
+- `signal/5` sends a value to the oldest call waiting on a topic. If no
+  call is waiting, the run buffers the signal, even before the first
+  worker starts. Signals have no effect after the run returns. To retry
+  a send, reuse the same `id:`, topic, and value.
 - `complete/3` records the outcome of an external call. Pass the call
   from `dispatch/2`, a `{:waiting, calls}` event, or the journal.
 
@@ -479,8 +486,8 @@ If you need to record an outcome and update application data in one
 transaction, use [`Sturdy.Store.completion/3`][completion] to build the
 record. Your store writes it and arranges to wake the run.
 
-To inspect the run, use `Sturdy.journal/3` for the current segment or
-pass `segment: n` to see an earlier segment as it was when it ended.
+Use `Sturdy.journal(store, run_id)` to [inspect the current segment](#inspect-the-journal).
+Pass `segment: n` to see an earlier segment as it was when it ended.
 `Sturdy.journals/2` returns all segments in order with one store read.
 
 Each journal lists the versions selected for that segment in `versions`.
@@ -488,10 +495,15 @@ Each entry pairs a version label with the index of the record that
 selected it. The `ended` field is `nil` until the segment continues as new
 or the program returns.
 
-Use `Sturdy.Journal.calls/1` for all recorded calls, `pending/1` for calls
-without outcomes, and `call/2` for one call by key. A wait
-marked `suspended?` can't consume signals until the edited code reaches
-it. Use `signals/1` to list buffered signals.
+Use [`Sturdy.Journal`][journal-api] to inspect the segment.
+
+- `calls/1` lists recorded calls and their outcomes. Use `call/2` to look
+  up one call by key.
+- `pending/1` lists every call without an outcome, including calls the
+  edited code no longer reaches. See [Handle worker events](#handle-worker-events)
+  for how to identify the calls blocking the current attempt.
+- `signals/1` lists buffered signals. A wait marked `suspended?` can't
+  consume signals until the edited code reaches it.
 
 On a recorded call, `index` points to the call record and `outcome_index`
 points to the record that resolved it, if any. Indexes start at 0 and
@@ -520,10 +532,10 @@ The worker exits after `:parked`, `{:next_version, version}`, a return,
 a failure, or a fencing event. Monitor it and wait for `:DOWN` before
 starting a replacement on the same node.
 
-`Sturdy.Journal.pending/1` lists every call without an outcome, including
-calls the edited code no longer reaches. To see what's blocking the
-current attempt, look at the calls in `{:waiting, calls}` or the ones
-passed to `park/5`.
+If your store implements [`park/5`][park], the worker passes the blocking
+calls to the store. Otherwise, the owner receives them in
+`{:waiting, calls}`. An outcome may arrive before the owner acts on the
+event.
 
 ### Test a store adapter
 
@@ -601,8 +613,12 @@ new run ID to start over.
 A run that waits for days doesn't need a running worker. If your store
 implements [`park/5`][park], the worker asks it to save the blocking calls
 and release the claim in one operation. On success, the worker reports
-`:parked` and exits. Your application must restart the run when an outside
-writer appends to the journal or the earliest deadline passes.
+`:parked` and exits.
+
+Your application must wake the run when an outside writer appends to the
+journal or the earliest deadline passes. The host can crash before it
+receives `:parked`, so make sure it can recover those wake-ups from
+storage on restart.
 
 Without `park/5`, your application can manage the wait itself. For example,
 here's how to handle an approval with a 24-hour timeout:
@@ -666,7 +682,8 @@ segment](#change-the-code-for-the-next-segment).
    outcome. The store checks the journal cursor, selects the new version,
    and fences earlier workers in one operation. If the journal has changed,
    the commit returns `{:error, :stale_preview}`. Preview again and review
-   the new result before retrying.
+   the new result before retrying. After a storage error, read the journal
+   to check whether the edit took effect.
 5. **Resume the run.** Start a worker with the code and runtime settings
    you previewed. If the journal has no recorded input, pass the same
    input you used for the preview. If a later edit selected a different
@@ -674,9 +691,10 @@ segment](#change-the-code-for-the-next-segment).
 
 ### Keep call identities stable
 
-Sturdy matches calls by branch, name and arguments, occurrence, and any
-earlier [dependency IDs][handler-api]. See [`Sturdy.Key`][key-api] for
-the exact format.
+Within a segment, Sturdy matches calls by branch, name, arguments, and
+[dependency IDs][dependency-ids] from earlier results. It also counts how
+many times the branch has already called the same name with the same
+arguments. See [`Sturdy.Key`][key-api] for the exact format.
 
 Suppose a program calls
 `Sturdy.Program.call("send_reminder", %{"email" => email})` and records its
@@ -958,6 +976,7 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [completion]: https://hexdocs.pm/sturdy/Sturdy.Store.html#completion/3
 [store-api]: https://hexdocs.pm/sturdy/Sturdy.Store.html
 [handler-api]: https://hexdocs.pm/sturdy/Sturdy.Handler.html
+[dependency-ids]: https://hexdocs.pm/sturdy/Sturdy.Handler.html#module-dependency-ids
 [cancel-job]: https://hexdocs.pm/sturdy/Sturdy.Handler.html#module-cancelling-a-job
 [runtime-api]: https://hexdocs.pm/sturdy/Sturdy.Runtime.html
 [worker-api]: https://hexdocs.pm/sturdy/Sturdy.Worker.html
