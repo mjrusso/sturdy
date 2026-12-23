@@ -6,29 +6,36 @@ Sturdy is a durable execution library for Elixir. A program can wait
 days for approval, survive a deploy, and resume with the same input and
 recorded results. You can fix a failed run or change the code while it waits.
 
-Sturdy runs inside your Elixir application. Your application starts
-workers, handles external calls, and provides storage for a journal.
-Sturdy records calls, outcomes, and signals in the journal. It doesn't
-save the call stack or local variables. When you restart a worker, it
-runs the program from the top and reuses recorded outcomes for matching
-calls. For example, if a deploy interrupts a report, the program can
-rebuild it from the data it already fetched.
-
-When you [preview an edit](#preview-and-apply-an-edit), Sturdy runs the
-new code against a copy of the journal. If a call needs a new result,
-the preview reports the call without dispatching it.
-
-Write the program as an Elixir function using `Sturdy.Program`. Run it
-in your BEAM for trusted code. For untrusted code, use a
+Sturdy runs inside your Elixir application. You write the program as an
+Elixir function using `Sturdy.Program`. Your application starts a worker to
+run it, handles external calls, and provides storage for a journal. Trusted
+programs run in your BEAM. For untrusted code, use a
 [Kettlecorn sandbox](#run-a-program-in-a-kettlecorn-sandbox).
-Sturdy may dispatch a call again if its outcome is missing. Use an
+
+A run can outlive its worker. The worker records calls, outcomes, and
+signals in the journal. It doesn't save the call stack or local variables.
+When a new worker resumes the run, it executes the program from the top
+and reuses recorded outcomes for matching calls.
+
+If a call's outcome is missing, Sturdy may dispatch it again. Use an
 idempotency key for work with side effects.
 
-The [quickstart](#quickstart) fixes a failed purchase run in one script.
-The [approval example][approval-example] persists an edit in [Slap][slap] and
-resumes the edited run in a fresh BEAM.
-The [playground][playground] is a Phoenix LiveView app for running and
-editing programs in the browser. It shows a run's journal as a tree.
+Suppose a purchase program gets a quote, waits for approval, and then
+fails while formatting the result. You can fix the code and resume the
+same run without fetching another quote or asking for approval again.
+
+You can [preview the edit](#preview-and-apply-an-edit) before applying it.
+Sturdy runs the new code against a copy of the journal. In this case, the
+preview shows the corrected result using the original quote and approval.
+If a call needs a new result, the preview reports the call without
+dispatching it.
+
+- **[Quickstart](#quickstart)** — Fix the purchase program and finish the
+  same run in one script.
+- **[Approval example][approval-example]** — Persist an edit in [Slap][slap]
+  and resume the run after restarting the application.
+- **[Playground][playground]** — Run and edit programs in a Phoenix LiveView
+  app and explore the journal as a tree.
 
 ## Install
 
@@ -44,12 +51,12 @@ for the program, host, and adapter interfaces.
 
 ## Quickstart
 
+The purchase program fails after receiving approval. You'll preview a
+fix, then start a new worker to finish the same run with the original
+quote and approval.
+
 You need Elixir 1.20 or later. The script installs Sturdy from Hex.
 You don't need a Mix project or any external services.
-
-The program gets a quote, waits for approval, then fails while formatting
-the result. You'll fix the code and finish the same run with the original
-quote and approval.
 
 Copy the three Elixir blocks below into `quickstart.exs` in order, then
 run `elixir quickstart.exs`.
@@ -86,13 +93,13 @@ end
 
 ### Start the worker and send approval
 
-A run can outlive its worker. Here the worker runs `Purchase.run/1` and
-records what happens in `Sturdy.Store.Memory`. If the worker stops,
-another worker can resume the same run using that journal.
+The script starts a worker to run `Purchase.run/1`. The worker records
+each call in `Sturdy.Store.Memory`. When it reports that the program is
+waiting, the script sends an approval signal.
 
-When the worker reports that the program is waiting, the script sends
-an approval signal. The program then raises because `<>` expects a string
-and the price is an integer.
+The program then raises because `<>` expects a string and the price is
+an integer. The script waits for the worker to exit before starting
+its replacement.
 
 ```elixir
 next_event = fn worker ->
@@ -135,11 +142,14 @@ approval.
 
 ### Preview the fix and resume the run
 
+Use string interpolation to format the price. Give the fixed program
+a new module name, `FixedPurchase`, so both versions can coexist in the
+same BEAM.
+
 Keep the run ID, store, and handler. Change the entry function and
-give the replacement code a new version label. The fix gets a new module
-name, `FixedPurchase`, because both versions are loaded in the same BEAM.
-Check that the preview returns the expected outcome and reaches no new
-calls, then commit the edit and start a worker with the same options.
+version label, then preview the fix. Check that the preview returns the
+expected result without making any new calls. Commit the edit and start
+a worker with the same options you previewed.
 
 ```elixir
 defmodule FixedPurchase do
@@ -182,31 +192,54 @@ notebook at $12: approved
 quote request and the approval wait.
 
 The quickstart keeps the journal in memory, so it lasts only as long as the
-script. To resume a run in a fresh BEAM, follow
+script. To resume a run after an application restart, follow
 [Stop and resume the run][approval-resume] in the approval example.
 
 ## Concepts
 
-A **run** has a run ID, an input supplied by your application, and a
-**journal** stored in `Sturdy.Store`. The journal records the input and
-which program version the run uses, along with its calls, signals, and
-outcomes.
+### Runs and workers
 
-A **program version** is a label your application chooses, such as `"v1"`.
-Sturdy stores only the label. Your application maps each label to the code
-for that version: a module for the Process runtime, or a compiled bundle
-for the Kettlecorn runtime.
-
-A **call** is a request the program makes through `Sturdy.Program`:
-external work with `call/3`, a signal wait, a sleep, or a clock read. The
-journal records each call's **outcome**. Your application's **handler**
-does the work for `call/3`. A **signal** is a value your application sends
-to a run on a named topic, such as an approval. The program waits for
-signals with `Sturdy.Program.next_signal/2`.
+In the quickstart, the first worker stops and a second worker finishes
+the same **run**, `"purchase-1"`. Both use the same **journal**, which
+holds the run's input, program version, calls, signals, and outcomes.
 
 A **worker** starts the program and records what happens. Each pass
 through the program is an **attempt**. Running the program again against
 its journal is **replay**. One run can span several attempts and workers.
+
+A worker **claims** an unfinished run at startup. If the run has already
+returned, the worker reports the saved value without claiming it.
+
+A later claim or edit **fences** the earlier worker, so the store rejects
+its writes. The earlier worker reports `:fenced` and stops when it sees
+the edit or has a write rejected.
+
+A long-running program can end a **segment** with
+`Sturdy.Program.continue_as_new/1`. The next segment starts the program
+again with new input. A restart replays only the current segment.
+See [Run a long-running loop](#run-a-long-running-loop).
+
+### Calls and signals
+
+A **call** is a request the program makes through `Sturdy.Program`.
+The purchase program makes two calls. It asks for a quote with `call/3`
+and waits for approval with `next_signal/2`. Sleeps and clock reads
+are calls too.
+
+Your application's **handler** does the work for `call/3`. A **signal**
+is a value your application sends to a run on a named topic. In the
+quickstart, the handler supplies the price and the script sends
+`"approved"` on the `"approval"` topic. The journal records both
+**outcomes**.
+
+### Versions and edits
+
+A **program version** is a label your application chooses, such as
+`"v1"`. Sturdy stores only the label. Your application maps each label
+to a module for the Process runtime or a compiled bundle for Kettlecorn.
+
+An **edit** selects a different program version for an unfinished run.
+You preview the edit against the journal, then commit it.
 
 In the quickstart, changing how the program formats the price leaves
 the quote request unchanged, so Sturdy reuses the recorded price. If
@@ -220,20 +253,6 @@ Give each new approval a distinct signal ID, even if the topic changes.
 Reuse that ID only when retrying the same approval.
 See [Keep call identities stable](#keep-call-identities-stable) for the
 full matching rules.
-
-A long-running program can end a **segment** with
-`Sturdy.Program.continue_as_new/1`. The next segment starts the program
-again with a new input and replays nothing from earlier segments. See
-[Run a long-running loop](#run-a-long-running-loop).
-
-A worker **claims** an unfinished run at startup. If the run has already
-returned, the worker reports its saved value without a claim. A later claim or edit
-**fences** the earlier worker, and the store rejects its writes from then
-on. The earlier worker reports `:fenced` and stops when it sees the edit or
-has a write rejected.
-
-An **edit** selects a different program version for an unfinished run.
-You preview the edit against the journal, then commit it.
 
 ## Write a program
 
