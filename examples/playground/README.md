@@ -14,8 +14,8 @@ checks for operations that can change the result of a replay, such as
 direct clock reads, and marks them in the editor.
 
 Restarting the server clears the in-memory journals. The
-[approval example](../approval/README.md) shows how to resume a run in
-a fresh BEAM with a persistent store.
+[approval example](../approval/README.md) shows how to use a persistent
+store to resume a run after an application restart.
 
 ## Run it
 

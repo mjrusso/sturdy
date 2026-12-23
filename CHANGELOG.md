@@ -29,8 +29,8 @@ matching calls.
 
 The [quickstart](README.md#quickstart) walks through fixing a failed run.
 The [playground][playground] lets you try edits in the browser. The
-[approval example][approval-example] shows how to persist a run and resume
-it in a fresh BEAM.
+[approval example][approval-example] shows how to resume a run after an
+application restart.
 
 [playground]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/playground/README.md
 [approval-example]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/approval/README.md

@@ -3,8 +3,8 @@
 The [guest program](guest/approval.ex) records the current time, asks the
 [host handler](lib/quote_handler.ex) for a quote, and waits for approval.
 The [store](lib/store.ex) saves the journal in a local
-[Slap](https://hex.pm/packages/slap_streams) stream so the program can
-resume in a fresh BEAM.
+[Slap](https://hex.pm/packages/slap_streams) stream so you can
+resume the run after restarting the application.
 
 Use the [quickstart](../../README.md#quickstart) to try the edit API with
 the in-memory store.

@@ -277,22 +277,28 @@ The first outcome recorded in the journal wins. A signal can resolve a
 wait after its deadline if it reaches the journal before the timeout
 record. Work already dispatched to a handler may continue after a timeout.
 
+### Keep replay predictable
+
 Use `now/0` for the clock and call a handler for I/O or random values.
 An unrecorded clock read or random value can make a replay take a
 different path. The default Process runtime doesn't check for these.
-Compiling with the Kettlecorn runtime runs a
-[replay check](#check-a-program-for-replay) that flags direct clock reads
-and randomness. Call arguments, outcomes, signals, and program return
-values use the journal payload format described in
-[`Sturdy.Program`][program-api]. For example,
-`%{status: :approved}` becomes `%{"status" => "approved"}`.
+Compiling with Kettlecorn runs a [replay check](#check-a-program-for-replay)
+that flags direct clock reads and randomness.
 
-Calls in `parallel_map/2` belong to the branch for that item. Pass
-`exclusive:` to `call/3` to reserve a named resource for one branch. A call
-on that resource from another item's branch raises `ArgumentError` instead
-of waiting.
-See [Keep call identities stable](#keep-call-identities-stable) before
-inserting or reordering items in an edit.
+Call arguments, outcomes, signals, and return values use the
+[journal payload format][payloads]. For example, Sturdy converts
+`%{status: :approved}` to `%{"status" => "approved"}`.
+
+### Run calls in parallel
+
+Each item in `parallel_map/2` gets its own branch. Sturdy identifies
+branches by item position. If you insert or reorder items in an edit,
+[check which calls still match](#keep-call-identities-stable).
+
+If two branches could write to the same file or session, pass its name
+as `exclusive:` to `call/3`. The first call reserves the resource for
+that item's branch. A call on the same resource from another item's
+branch raises `ArgumentError` instead of waiting.
 
 ### Run a long-running loop
 
@@ -319,11 +325,12 @@ defmodule Review do
 end
 ```
 
-When a reviewer revises the draft, the worker calls `Review.run/1` again
-with the revised text and the next round number. It sends
-`{:continued, segment, state}` to its owner. If the next segment uses a
-different program version, the worker stops so the host can start its
-replacement.
+When a reviewer revises the draft, the worker sends
+`{:continued, segment, state}` to its owner. By default, the same worker
+calls `Review.run/1` with the revised text and the next round number.
+If you've
+[scheduled a different version](#change-the-code-for-the-next-segment),
+the worker stops and the host starts the next round with that version.
 
 Only the program's main process can call `continue_as_new/1`. Calling it
 from a `parallel_map/2` branch raises `ArgumentError`.
@@ -341,40 +348,43 @@ or every segment with `Sturdy.journals/2`.
 
 Pass `run_id:`, `entry: {module, function}`, `program_version:`, and
 `store: {module, config}` to [`Sturdy.Worker.start_link/1`][worker-api].
-The first worker records `input:` as a [journal payload][program-api].
+The first worker records `input:` as a [journal payload][payloads].
 The program receives the normalized value. For example, `%{item: "notebook"}`
 becomes `%{"item" => "notebook"}`. Keep secrets out of the journal.
 Use stable references such as record IDs.
 
 Implement [`Sturdy.Store`][store-api] to keep the journal across host
 restarts. Sturdy includes an in-memory store for tests, and the
-[approval example][approval-example] shows a persistent adapter. The
-default [runtime][runtime-api], `Sturdy.Runtime.Process`, runs programs in
+[approval example][approval-example] shows a persistent adapter.
+
+The default [runtime][runtime-api], `Sturdy.Runtime.Process`, runs programs in
 the host BEAM. To run untrusted code or check programs for replay, see
 [the Kettlecorn runtime](#run-a-program-in-a-kettlecorn-sandbox).
 
 ### Handle external calls
 
 Pass `handler: {module, config}` when the program uses `call/3`. The
-handler's `dispatch/2` callback receives a `Sturdy.Call` and the config.
-It runs in the worker process. Return an outcome if it's ready. For slow
-work, start the work in another process, return `:pending`, and record the
-outcome later with `Sturdy.complete/3`.
+handler's `dispatch/2` callback runs in the worker process and receives
+a `Sturdy.Call` and the config. Return an outcome if it's ready. For
+slow work, start a separate process and return `:pending` so the worker
+can keep handling other calls and deadlines. Record the outcome later
+with `Sturdy.complete/3`.
+
+### Handle repeated dispatches
 
 A worker can stop after a payment succeeds but before it records the
-result. On restart, Sturdy may request the payment again. Send the same
-idempotency key with each attempt so the payment service can recognize
-the retry and avoid charging the customer twice.
+result. When the next worker reaches that call, it may ask the handler
+to charge the customer again. Send the same idempotency key on each
+dispatch so the payment service can recognize the request.
 
-For repeated dispatches of the same call, build the key from
-`call.run_id`, `call.segment`, and `call.key`. A call key is unique only
-within a segment. If the program retries a payment with a new call,
-[use the payment ID instead](#retry-a-failed-call).
+Build the key from `call.run_id`, `call.segment`, and `call.key`. A call
+key is unique only within a segment. If the program makes a new call to
+[retry the payment](#retry-a-failed-call), use the payment ID instead.
 
-Use `Sturdy.put_data/2` to save a job ID learned during dispatch so the
-handler can recover that job from `call.data` on redispatch. See the example
-in [`Sturdy.Handler`][handler-api] for both techniques and the optional
-`prepare/2` callback.
+If a service returns a job ID, save it with `Sturdy.put_data/2`. On
+redispatch, the handler can look up the job using the ID in `call.data`.
+The [handler example][handler-api] shows how to choose an idempotency
+key in `prepare/2` and save a job ID in `dispatch/2`.
 
 Stopping a worker, timing out a call, or editing the program to remove
 the call doesn't cancel work the handler already started. To
@@ -424,21 +434,22 @@ payment service's idempotency key for all three attempts.
 
 ### Send values and inspect the journal
 
-Use [`Sturdy`][host-api] to send signals, complete calls, or read the
-journal while a run's worker is running or stopped.
+Your application can use [`Sturdy`][host-api] to send signals, complete
+calls, and read the journal even when the worker has stopped.
 
-- `signal/5` sends a value to a topic. A signal for an unfinished run is
-  buffered if no call is waiting on that topic. For sends you may retry,
-  supply a stable `id:` and reuse the same ID, topic, and value.
+- `signal/5` sends a value to a topic. If no call is waiting on that topic,
+  the unfinished run buffers the signal. To retry a send, reuse the same
+  `id:`, topic, and value.
 - `complete/3` records the outcome of an external call. Pass the call
   from `dispatch/2`, a `{:waiting, calls}` event, or the journal.
-- `journal/3` reads the current segment by default. Pass `segment: n` to
-  read an earlier segment as it was when it ended.
-- `journals/2` returns all segments in order with one store read.
 
-If your store needs to save an external call's outcome and update
-application data in one transaction, use [`Sturdy.Store.completion/3`][completion]
-to build the record. Your store writes it and arranges to wake the run.
+If you need to record an outcome and update application data in one
+transaction, use [`Sturdy.Store.completion/3`][completion] to build the
+record. Your store writes it and arranges to wake the run.
+
+To inspect the run, use `Sturdy.journal/3` for the current segment or
+pass `segment: n` to see an earlier segment as it was when it ended.
+`Sturdy.journals/2` returns all segments in order with one store read.
 
 Each journal lists the versions selected for that segment in `versions`.
 Each entry pairs a version label with the index of the record that
@@ -477,9 +488,10 @@ The worker exits after `:parked`, `{:next_version, version}`, a return,
 a failure, or a fencing event. Monitor it and wait for `:DOWN` before
 starting a replacement on the same node.
 
-Use the waiting event to see what's blocking the current attempt.
 `Sturdy.Journal.pending/1` lists every call without an outcome, including
-calls from code before an edit that the current program no longer reaches.
+calls the edited code no longer reaches. To see what's blocking the
+current attempt, look at the calls in `{:waiting, calls}` or the ones
+passed to `park/5`.
 
 ### Test a store adapter
 
@@ -502,9 +514,10 @@ end
 
 ## Resume a run
 
-Before starting the first worker, save the run ID, initial input,
-program version, and handler and runtime configuration. Keep the code
-for each version available as long as an unfinished run might need it.
+The journal tells you which version to run. Your application needs to
+keep the code for each version as long as an unfinished run might use it.
+Before starting the first worker, save the run ID, initial input, program
+version, and configuration for the handler and runtime.
 
 Suppose the quickstart's worker stopped and you don't know whether the
 edit took effect. While the in-memory store is still running, read its
@@ -568,20 +581,19 @@ here's how to handle an approval with a 24-hour timeout:
 2. When `{:waiting, calls}` arrives, find the approval call and read its
    deadline with `Sturdy.Call.deadline/1`. Persist a wake-up for that time,
    then call `DynamicSupervisor.terminate_child(supervisor, worker)`.
-3. The waiting event describes the program when the worker sent it. If an
-   outcome arrives before the stop, the program continues, and the worker
-   can send `{:returned, value}` or `{:failed, reason}` before it exits.
-   Check for those events after the stop. If the run returned or failed,
-   clear the wake-up. Resume a failed run after fixing the cause, with an
-   edit if the program raised.
+3. Check for `{:returned, value}` or `{:failed, reason}` after the worker
+   stops. Approval may have arrived between the waiting event and the
+   stop, letting the program continue. Clear the wake-up if the run
+   returned or failed. For a failure, [check the reason][worker-retries]
+   before restarting.
 4. On approval, persist a job that sends the signal with a stable `id:` and
    then requests an immediate wake-up. If the host exits before the wake-up
    is saved, the job can run again. It reuses the same `id:`, so the signal
    is applied only once.
-5. Handle stops and wake-ups for each run one at a time, so a wake-up never
-   starts a worker while the previous worker for that run is still
-   stopping. On a wake-up, read the selected version from the journal and
-   start a worker only if the run is unfinished and has no worker.
+5. Handle stops and wake-ups for each run one at a time. Wait for the
+   previous worker to exit before starting another. On a wake-up, read
+   the selected version from the journal. Start a worker only if the run
+   is unfinished and has no worker.
 
 If your application can find unfinished runs after a restart, it can use
 the journal to recover deadlines and approvals without a separate job
@@ -604,13 +616,20 @@ segment](#change-the-code-for-the-next-segment).
    first unresolved call. Direct I/O in a Process runtime program can
    still have side effects during the preview.
 3. **Review the result.** `{:ok, preview}` means Sturdy produced a report.
-   The replacement program may have raised an exception or stopped at a
-   call that needs a result. Check `Sturdy.Preview.current(preview).outcome`
-   before committing. Use `reused` and `new_calls` to see which outcomes
-   carried over and which requests are new. The `steps` field shows
-   where each branch makes calls and starts `parallel_map` branches.
-   A live worker can go further than the preview when a new outcome
-   arrives or a deadline passes. See [`Sturdy.Preview`][preview-api].
+   Check `Sturdy.Preview.current(preview).outcome` to see whether the
+   program returned, continued to another segment, raised, crashed, or
+   stopped at a call. A live worker can go further when an outcome arrives
+   or a deadline passes.
+   Use the [segment report][preview-segment] to see how the edit affects calls.
+
+   | Field | What to look for |
+   | --- | --- |
+   | `reused` | Which calls used recorded results? |
+   | `new_calls` | Which calls have no record in the journal? |
+   | `pending` | Which recorded calls lacked an outcome when the preview reached them? |
+   | `not_reached` | Which recorded calls did the preview never reach? |
+   | `steps` | In what order did each branch make calls and start parallel branches? |
+
 4. **Commit the preview.** `Sturdy.commit_edit/1` accepts any preview
    outcome. The store checks the journal cursor, selects the new version,
    and fences earlier workers in one operation. If the journal has changed,
@@ -658,35 +677,41 @@ See [`Sturdy.Journal`][journal-api] for the record format.
 
 By default, `Sturdy.preview(options)` runs the replacement against the
 current segment. To include earlier segments, pass the first segment
-number, for example `Sturdy.preview(options, from: 1)`. Each segment
-starts a fresh runtime with its own recorded input. A change to the
-outcome of one round won't change the input to the next preview.
+number, for example `Sturdy.preview(options, from: 1)`.
 
-For a finished segment, `ending: :same` means the preview returned the
-same value or continued with the same state. A different value or state,
-a switch between returning and continuing, or an exception gives
-`ending: :different`.
-If the preview stops at an unresolved call or the runtime crashes,
-`ending` is `:unknown`. An unfinished segment always has `ending: :current`.
-Read `outcome` to see what happened during the preview.
+Sturdy previews each segment independently in a fresh runtime. In the
+[review loop](#run-a-long-running-loop), changing the draft produced in
+round one won't change the draft used to preview round two. Each preview
+uses that round's recorded input.
 
-`preview.diverges_at` identifies the first segment with a known difference.
-`preview.unknown_at` identifies the first segment whose ending the
-preview couldn't determine. Either field can be `nil`.
+Read `outcome` for the result of each preview. The `ending` field compares
+that result with the recorded ending.
+
+| `ending` | Meaning |
+| --- | --- |
+| `:same` | The program returned the same value or continued with the same state. |
+| `:different` | The value or state changed, the program switched between returning and continuing, or it raised an exception. |
+| `:unknown` | The preview stopped at an unresolved call or the runtime crashed. |
+| `:current` | The recorded segment hasn't ended yet. |
+
+In the [full report][preview-api], `preview.diverges_at` identifies the first
+segment with a known difference. `preview.unknown_at` identifies the first
+segment whose ending the preview couldn't determine. Either field can be
+`nil`.
 
 To inspect just one segment, use `Sturdy.preview_segment(options, n)`.
 Its report includes the branch steps and can't be committed.
 
 ### Change the code for the next segment
 
-To let the current round finish with its existing code, pass a preview
-to `Sturdy.select_next_version/1` while the worker runs. When the program
-calls `continue_as_new/1` and the version changes, the worker sends
-`{:continued, segment, state}` followed by `{:next_version, version}` and
-stops. Wait for it to exit, then start a worker with the selected version.
+Suppose you want to change how drafts are reviewed starting with the
+next round. Preview the new version while the current worker runs, then
+pass the preview to `Sturdy.select_next_version/1`. The current round
+finishes with its existing code.
 
-The preview uses the current segment's input. Check that the replacement
+The preview uses the current round's input. Check that the replacement
 also accepts the state the current code may pass to `continue_as_new/1`.
+Here, the preview stops while waiting for a review.
 
 ```elixir
 {:ok, preview} = Sturdy.preview(options_for_v2)
@@ -694,10 +719,16 @@ also accepts the state the current code may pass to `continue_as_new/1`.
 :ok = Sturdy.select_next_version(preview)
 ```
 
-If a worker recorded the initial input or another selection or edit took
-effect after the preview, the request returns `{:error, :stale_selection}`.
-If the run moved to the next segment, it returns `{:error, :segment_ended}`.
-Preview again in either case.
+When the program calls `continue_as_new/1` and the version changes, the
+worker sends `{:continued, segment, state}` followed by `{:next_version, version}`
+and stops. Wait for it to exit, then start a worker with the selected version.
+
+Preview again if `Sturdy.select_next_version/1` returns either of these errors.
+
+- `{:error, :stale_selection}` means a worker recorded the initial input
+  or another selection or edit took effect.
+- `{:error, :segment_ended}` means the run moved to the next segment.
+
 After a storage error, you can safely retry with the same preview.
 
 Read `Sturdy.Journal.next_version(journal)` to see which version would
@@ -756,11 +787,9 @@ directory when no run uses the version.
 
 ### Reuse a guest library
 
-By default, `compile/2` builds Sturdy's guest library into each program
-bundle. A host with its own guest library that calls `Sturdy.Program` needs
-the guest modules in that library too, and the default build would add a
-second copy. Pass a bundle that already contains them as `:library`
-instead, such as one from `compile_library/1`:
+By default, `compile/2` builds Sturdy's guest library for each program
+bundle. To share one copy across builds, compile it once and pass the
+result as `:library`.
 
 ```elixir
 {:ok, library} = Sturdy.Runtime.Kettlecorn.compile_library(out: "build/library")
@@ -774,12 +803,16 @@ instead, such as one from `compile_library/1`:
   )
 ```
 
-If your own guest library calls `Sturdy.Program`, either compile it against
-that bundle and add it under `compile: [deps: [...]]`, or merge
-`Sturdy.Runtime.Kettlecorn.guest_sources/0` into its sources and pass your
-library as `:library`. `compile/2` returns `{:error, {:library, :mismatch}}`
-for a library built from another Sturdy version's guest sources, so rebuild
-it when you upgrade Sturdy.
+If your own guest library calls `Sturdy.Program`, include Sturdy's guest
+modules only once. You have two options.
+
+- Compile your library against the bundle above and add your library
+  under `compile: [deps: [...]]`.
+- Merge `Sturdy.Runtime.Kettlecorn.guest_sources/0` into your library's
+  sources and pass the combined library as `:library`.
+
+Rebuild the library when you upgrade Sturdy. If the guest sources
+don't match, `compile/2` returns `{:error, {:library, :mismatch}}`.
 
 ### Check a program for replay
 
@@ -880,6 +913,7 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [approval-wakeup]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#wake-a-stopped-worker
 [approval-clock-check]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#check-an-edited-guest-program
 [slap]: https://hex.pm/packages/slap_streams
+[payloads]: https://hexdocs.pm/sturdy/Sturdy.Program.html#module-journal-payloads
 [program-api]: https://hexdocs.pm/sturdy/Sturdy.Program.html
 [host-api]: https://hexdocs.pm/sturdy/Sturdy.html
 [store-contract]: https://hexdocs.pm/sturdy/Sturdy.StoreContract.html
@@ -894,6 +928,7 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [process-runtime]: https://hexdocs.pm/sturdy/Sturdy.Runtime.Process.html
 [kettlecorn-runtime]: https://hexdocs.pm/sturdy/Sturdy.Runtime.Kettlecorn.html
 [check-api]: https://hexdocs.pm/sturdy/Sturdy.Check.html
+[preview-segment]: https://hexdocs.pm/sturdy/Sturdy.Preview.Segment.html
 [preview-api]: https://hexdocs.pm/sturdy/Sturdy.Preview.html
 [journal-api]: https://hexdocs.pm/sturdy/Sturdy.Journal.html
 [key-api]: https://hexdocs.pm/sturdy/Sturdy.Key.html
