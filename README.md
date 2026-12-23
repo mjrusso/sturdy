@@ -266,7 +266,7 @@ full matching rules.
 
 Write a function that takes one input and returns a value. A worker calls
 that function on each attempt. Use [`Sturdy.Program`][program-api] for work
-that must keep its outcome across attempts.
+whose results you want to reuse on replay.
 
 | Function | What it does |
 | --- | --- |
@@ -287,15 +287,17 @@ record. Work already dispatched to a handler may continue after a timeout.
 
 ### Keep replay predictable
 
-Use `now/0` for the clock and call a handler for I/O or random values.
+Use `now/0` for the clock and `call/3` for I/O or random values.
 An unrecorded clock read or random value can make a replay take a
 different path. The default Process runtime doesn't check for these.
 Compiling with Kettlecorn runs a [replay check](#check-a-program-for-replay)
 that flags direct clock reads and randomness.
 
-Call arguments, outcomes, signals, and return values use the
-[journal payload format][payloads]. For example, Sturdy converts
-`%{status: :approved}` to `%{"status" => "approved"}`.
+Sturdy normalizes inputs, call arguments, results, signals, and program
+return values through JSON. For example, `%{status: :approved}` becomes
+`%{"status" => "approved"}`. If a call returns `{:ok, receipt}`, return
+`receipt` from the program or put it in a map. Tuples aren't valid
+[journal payloads][payloads].
 
 ### Run calls in parallel
 
@@ -778,9 +780,10 @@ defines `Program.run/1`. Compile it into a bundle:
 entry = {Program, :run}
 version = "v1"
 out = Path.join("build", version)
+sources = %{"lib/program.ex" => File.read!("program.ex")}
 
 {:ok, bundle} =
-  Sturdy.Runtime.Kettlecorn.compile(%{"lib/program.ex" => File.read!("program.ex")},
+  Sturdy.Runtime.Kettlecorn.compile(sources,
     app: :program,
     out: out,
     entry: entry
@@ -820,8 +823,9 @@ result as `:library`.
 If your own guest library calls `Sturdy.Program`, include Sturdy's guest
 modules only once. You have two options.
 
-- Compile your library against the bundle above and add your library
-  under `compile: [deps: [...]]`.
+- Compile your library against the bundle returned by `compile_library/1`.
+  Pass that bundle as `:library` and your own library under
+  `compile: [deps: [...]]`.
 - Merge `Sturdy.Runtime.Kettlecorn.guest_sources/0` into your library's
   sources and pass the combined library as `:library`.
 
@@ -847,7 +851,8 @@ Match on the string key in the function head. A missing key raises
 
 ```elixir
 def run(%{"total" => total}) do
-  Sturdy.Program.call("charge", %{"amount" => total})
+  {:ok, receipt} = Sturdy.Program.call("charge", %{"amount" => total})
+  receipt
 end
 ```
 
@@ -855,7 +860,9 @@ Use `Map.fetch!/2` if you want a missing key to raise `KeyError`.
 
 ```elixir
 def run(order) do
-  Sturdy.Program.call("charge", %{"amount" => Map.fetch!(order, "total")})
+  total = Map.fetch!(order, "total")
+  {:ok, receipt} = Sturdy.Program.call("charge", %{"amount" => total})
+  receipt
 end
 ```
 
