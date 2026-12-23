@@ -85,12 +85,14 @@
 
       <p>
         Sturdy runs inside your Elixir application. Your application starts
-        a Sturdy worker to run the program. You write a handler for
-        external work, such as fetching data or emailing a report.
+        a Sturdy <strong>worker</strong> to run the program. You write a
+        <strong>handler</strong> for external work, such as fetching data
+        or emailing a report.
       </p>
 
       <p>
-        Each execution of a program is called a <strong>run</strong>.
+        Each time you start a program with a new ID, you create a
+        <strong>run</strong>.
         Sturdy records the run's input, program version, calls, outcomes,
         and signals in a <strong>journal</strong>. Your application provides
         storage for the journal.
@@ -98,9 +100,9 @@
 
       <p>
         <a href="https://github.com/mjrusso/sturdy#runs-and-workers">A run can outlive its worker.</a>
-        When your application
-        <a href="https://github.com/mjrusso/sturdy#resume-a-run">starts a new worker for the same run</a>,
-        the worker executes the program from the top and reuses recorded
+        To <a href="https://github.com/mjrusso/sturdy#resume-a-run">resume an unfinished run</a>,
+        your application starts a new worker. It runs the program from
+        the top and reuses recorded
         outcomes for
         <a href="https://github.com/mjrusso/sturdy#keep-call-identities-stable">matching calls</a>.
       </p>

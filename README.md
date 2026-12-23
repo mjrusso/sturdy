@@ -12,12 +12,12 @@ Elixir function using `Sturdy.Program`. Trusted programs run in your BEAM.
 For untrusted code, use a
 [Kettlecorn sandbox](#run-a-program-in-a-kettlecorn-sandbox).
 
-Your application starts a Sturdy worker to run the program. You write
-a handler for external work, such as fetching a quote or sending an email.
+Your application starts a Sturdy **worker** to run the program. You write
+a **handler** for external work, such as fetching a quote or sending an email.
 
-Each execution of a program is called a **run**. Sturdy records the run's
-input, program version, calls, outcomes, and signals in a **journal**.
-Your application provides storage for the journal.
+Each time you start a program with a new ID, you create a **run**.
+Sturdy records the run's input, program version, calls, outcomes, and
+signals in a **journal**. Your application provides storage for the journal.
 
 A run can outlive its worker. To resume an unfinished run, your
 application starts a new worker. It runs the program from the top and
@@ -224,7 +224,7 @@ individual records in journal order.
 ### Runs and workers
 
 A **worker** is an Elixir process that starts the program, records new
-calls in the journal, and looks up outcomes for matching calls. Each
+calls in the **journal**, and looks up outcomes for matching calls. Each
 pass through the program is an **attempt**.
 
 In the quickstart, two workers make two attempts at the same **run**,

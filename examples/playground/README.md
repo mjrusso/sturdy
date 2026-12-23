@@ -99,8 +99,8 @@ wait turns orange in the tree, and the run returns
 the next round gets a fresh ten-second wait.
 
 **Fail the replay check.** Replace `now()` with `DateTime.utc_now()` and
-click **Check**. Kettlecorn refuses the program and the editor marks the
-line.
+click **Check**. Sturdy's replay checker rejects the clock read, and the
+editor marks the line.
 
 **Complete a call by hand.** The handler answers `draft`, `lint`, and
 `publish`. Any other call name stays pending. Rename `call("draft", ...)`

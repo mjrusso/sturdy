@@ -32,7 +32,7 @@ defmodule Sturdy.Program do
   def enter(channel, branch), do: Process.put(@context, {channel, branch})
 
   @doc """
-  Requests external work named `name` from the run's handler. Pass `args`
+  Requests external work named `name` from the worker's handler. Pass `args`
   in the [journal payload format](#module-journal-payloads). Returns
   `{:ok, value}`, `{:error, reason}`, or `:timeout`. Names beginning with
   `sturdy.` are reserved and raise `ArgumentError`, as do options other
