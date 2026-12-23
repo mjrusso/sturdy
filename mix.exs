@@ -52,8 +52,13 @@ defmodule Sturdy.MixProject do
       )
     end
 
+    readme =
+      readme
+      |> String.replace(banner, "")
+      |> String.replace("https://hexdocs.pm/sturdy/", "")
+
     File.mkdir_p!(Path.dirname(readme_path))
-    File.write!(readme_path, String.replace(readme, banner, ""))
+    File.write!(readme_path, readme)
 
     [
       main: "readme",

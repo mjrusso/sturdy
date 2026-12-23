@@ -4,9 +4,8 @@ Run these commands in `nix develop` from the repository root.
 
 1. Set `@version` in `mix.exs`. Move unreleased changes into a versioned
    section in [CHANGELOG.md](CHANGELOG.md). Update the dependency in the
-   README's **Install** and **Quickstart** sections and point its HexDocs
-   links to the new version. Point the example links in the README and
-   the new changelog entry to the release tag.
+   README's **Install** and **Quickstart** sections. Point the example
+   links in the new changelog entry to the release tag.
 2. Build and verify the release locally.
 
    ```sh

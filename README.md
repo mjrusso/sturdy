@@ -39,7 +39,7 @@ to the dependencies in `mix.exs` and run `mix deps.get`.
 {:sturdy, "~> 0.1.0"}
 ```
 
-See the [API reference](https://hexdocs.pm/sturdy/0.1.0/api-reference.html)
+See the [API reference](https://hexdocs.pm/sturdy/api-reference.html)
 for the program, host, and adapter interfaces.
 
 ## Quickstart
@@ -855,27 +855,27 @@ Sturdy is licensed under the [Apache License 2.0](LICENSE).
 
 Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 
-[approval-example]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/approval/README.md
-[playground]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/playground/README.md
-[approval-resume]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/approval/README.md#stop-and-resume-the-run
-[approval-wakeup]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/approval/README.md#wake-a-stopped-worker
-[approval-clock-check]: https://github.com/mjrusso/sturdy/blob/v0.1.0/examples/approval/README.md#check-an-edited-guest-program
+[approval-example]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md
+[playground]: https://github.com/mjrusso/sturdy/blob/main/examples/playground/README.md
+[approval-resume]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#stop-and-resume-the-run
+[approval-wakeup]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#wake-a-stopped-worker
+[approval-clock-check]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#check-an-edited-guest-program
 [slap]: https://hex.pm/packages/slap_streams
-[program-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Program.html
-[host-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.html
-[store-contract]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.StoreContract.html
-[park]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Store.html#c:park/5
-[completion]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Store.html#completion/3
-[store-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Store.html
-[handler-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Handler.html
-[cancel-job]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Handler.html#module-cancelling-a-job
-[runtime-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Runtime.html
-[worker-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Worker.html
-[worker-retries]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Worker.html#module-retrying-a-failed-run
-[process-runtime]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Runtime.Process.html
-[kettlecorn-runtime]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Runtime.Kettlecorn.html
-[check-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Check.html
-[preview-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Preview.html
-[journal-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Journal.html
-[key-api]: https://hexdocs.pm/sturdy/0.1.0/Sturdy.Key.html
+[program-api]: https://hexdocs.pm/sturdy/Sturdy.Program.html
+[host-api]: https://hexdocs.pm/sturdy/Sturdy.html
+[store-contract]: https://hexdocs.pm/sturdy/Sturdy.StoreContract.html
+[park]: https://hexdocs.pm/sturdy/Sturdy.Store.html#c:park/5
+[completion]: https://hexdocs.pm/sturdy/Sturdy.Store.html#completion/3
+[store-api]: https://hexdocs.pm/sturdy/Sturdy.Store.html
+[handler-api]: https://hexdocs.pm/sturdy/Sturdy.Handler.html
+[cancel-job]: https://hexdocs.pm/sturdy/Sturdy.Handler.html#module-cancelling-a-job
+[runtime-api]: https://hexdocs.pm/sturdy/Sturdy.Runtime.html
+[worker-api]: https://hexdocs.pm/sturdy/Sturdy.Worker.html
+[worker-retries]: https://hexdocs.pm/sturdy/Sturdy.Worker.html#module-retrying-a-failed-run
+[process-runtime]: https://hexdocs.pm/sturdy/Sturdy.Runtime.Process.html
+[kettlecorn-runtime]: https://hexdocs.pm/sturdy/Sturdy.Runtime.Kettlecorn.html
+[check-api]: https://hexdocs.pm/sturdy/Sturdy.Check.html
+[preview-api]: https://hexdocs.pm/sturdy/Sturdy.Preview.html
+[journal-api]: https://hexdocs.pm/sturdy/Sturdy.Journal.html
+[key-api]: https://hexdocs.pm/sturdy/Sturdy.Key.html
 [kettlecorn-sandbox]: https://hexdocs.pm/kettlecorn/sandbox.html
