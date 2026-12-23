@@ -40,8 +40,9 @@ defmodule Sturdy.Worker do
       `:unrecorded`. Otherwise, omit it. An unfinished first segment rejects
       a different input. Later segments use the state passed to
       `Sturdy.Program.continue_as_new/1` and ignore `:input`.
-    * `:handler`: `{module, config}` implementing `Sturdy.Handler` for
-      external calls.
+    * `:handler`: `{module, config}` implementing `Sturdy.Handler`. One
+      handler can serve multiple call names. Omit this option if the
+      program uses only built-in operations.
     * `:owner`: the PID that receives the run's events. `start_link/1`
       defaults it to the caller. A child spec (`{Sturdy.Worker, options}`)
       requires it, because a supervisor calls `start_link/1`.

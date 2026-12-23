@@ -13,7 +13,7 @@ For untrusted code, use a
 [Kettlecorn sandbox](#run-a-program-in-a-kettlecorn-sandbox).
 
 Your application starts a Sturdy worker to run the program. You write
-handlers for external work, such as fetching a quote or sending an email.
+a handler for external work, such as fetching a quote or sending an email.
 
 Each execution of a program is called a **run**. Sturdy records the run's
 input, program version, calls, outcomes, and signals in a **journal**.
@@ -371,12 +371,18 @@ the host BEAM. To run untrusted code or check programs for replay, see
 
 ### Handle external calls
 
-Pass `handler: {module, config}` when the program uses `call/3`. The
-handler's `dispatch/2` callback runs in the worker process and receives
-a `Sturdy.Call` and the config. Return an outcome if it's ready. For
-slow work, start a separate process and return `:pending` so the worker
-can keep handling other calls and deadlines. Record the outcome later
-with `Sturdy.complete/3`.
+If your program uses `call/3`, configure one handler per worker with
+`handler: {module, config}`. Programs that use only built-in operations
+don't need a handler.
+
+The worker calls your [handler's `dispatch/2` callback][handler-api] with
+a `Sturdy.Call` and the config. Match on `call.name` to route requests
+to different functions or modules.
+
+`dispatch/2` runs in the worker process. Return an outcome if it's ready.
+For slow work, start a separate process and return `:pending` so the
+worker can keep handling other calls and deadlines. Record the outcome
+later with `Sturdy.complete/3`.
 
 ### Handle repeated dispatches
 
