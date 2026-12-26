@@ -43,12 +43,12 @@ defmodule Sturdy.MixProject do
 
   defp docs do
     readme_path = Path.join(Mix.Project.build_path(), "docs/README.md")
-    banner = ~r{\A!\[[^\n]*\]\(site/assets/sturdy\.png\)}
+    banner = ~r{\A!\[[^\n]*\]\(site/assets/sturdy\.png\)\n\n\[!\[Hex\][^\n]*}
     readme = File.read!("README.md")
 
     unless readme =~ banner do
       Mix.raise(
-        "README.md must start with the Sturdy banner. Update docs/0 in mix.exs if the banner changes."
+        "README.md must start with the Sturdy banner and badges. Update docs/0 in mix.exs if they change."
       )
     end
 

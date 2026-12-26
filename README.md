@@ -1,5 +1,7 @@
 ![Sturdy. Pause, edit, and resume Elixir programs.](site/assets/sturdy.png)
 
+[![Hex][hex-badge]][hex] [![HexDocs][docs-badge]][docs]
+
 # Sturdy
 
 Sturdy is a durable execution library for Elixir. It lets you write
@@ -977,6 +979,10 @@ Sturdy is licensed under the [Apache License 2.0](LICENSE).
 
 Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 
+[hex-badge]: https://img.shields.io/hexpm/v/sturdy.svg
+[hex]: https://hex.pm/packages/sturdy
+[docs-badge]: https://img.shields.io/badge/HexDocs-docs-blue.svg
+[docs]: https://hexdocs.pm/sturdy
 [approval-example]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md
 [playground]: https://github.com/mjrusso/sturdy/blob/main/examples/playground/README.md
 [approval-resume]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#stop-and-resume-the-run
