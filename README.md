@@ -15,14 +15,14 @@ For untrusted code, use a
 Your application starts a Sturdy **worker** to run the program. You write
 a **handler** for external work, such as fetching a quote or sending an email.
 
-Each time you start a program with a new ID, you create a **run**.
+You assign a unique ID to each **run** of a program.
 Sturdy records the run's input, program version, calls, outcomes, and
-signals in a **journal**. Your application provides storage for the journal.
+signals in a **journal**. You provide storage for the journal.
 
-A run can outlive its worker. To resume an unfinished run, your
-application starts a new worker. It runs the program from the top and
-reuses recorded outcomes for matching calls. Sturdy doesn't save the
-call stack or local variables.
+A run can outlive its worker. To resume an unfinished run, start a new
+worker with the same run ID and journal store. The worker runs the
+program from the top and reuses recorded outcomes for matching calls.
+Sturdy doesn't save the call stack or local variables.
 
 If an external call has no recorded outcome, Sturdy may ask your
 application to perform the work again. Use an idempotency key for work
