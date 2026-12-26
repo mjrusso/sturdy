@@ -93,7 +93,7 @@ defmodule Sturdy.MixProject do
 
   defp deps do
     [
-      {:kettlecorn, "~> 0.4.0", optional: true},
+      {:kettlecorn, "~> 0.5.0", optional: true},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:ex_dna, "~> 1.5", only: [:dev, :test], runtime: false},

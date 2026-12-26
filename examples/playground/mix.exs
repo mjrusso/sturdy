@@ -34,7 +34,7 @@ defmodule SturdyPlayground.MixProject do
   defp deps do
     [
       {:sturdy, path: "../.."},
-      {:kettlecorn, "~> 0.4.0"},
+      {:kettlecorn, "~> 0.5.0"},
       {:live_monaco_editor, "~> 0.2.1"},
       {:phoenix, "~> 1.8.19"},
       {:phoenix_html, "~> 4.1"},

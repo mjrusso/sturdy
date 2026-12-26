@@ -8,7 +8,7 @@ defmodule ApprovalExample.MixProject do
       elixir: "~> 1.20",
       deps: [
         {:sturdy, path: "../.."},
-        {:kettlecorn, "~> 0.4.0"},
+        {:kettlecorn, "~> 0.5.0"},
         {:slap_streams, "~> 0.6.0"}
       ]
     ]

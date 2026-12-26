@@ -806,7 +806,7 @@ A sandboxed program can still request work through `Sturdy.Program.call/3`.
 Your handler decides which operations the program may perform. Check the
 call name and arguments before dispatching external work.
 
-Add `{:kettlecorn, "~> 0.4.0"}` to the host project's dependencies, run
+Add `{:kettlecorn, "~> 0.5.0"}` to the host project's dependencies, run
 `mix deps.get`, then run `mix kettlecorn.install`. Suppose `program.ex`
 defines `Program.run/1`. Compile it into a bundle:
 
