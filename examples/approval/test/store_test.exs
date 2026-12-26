@@ -27,7 +27,7 @@ defmodule ApprovalExample.StoreTest do
         assert records == [edit, signal]
         assert {:error, :fenced} = Store.append(nil, run, [signal], epoch)
 
-      {:error, :stale_preview} ->
+      {:error, :stale_cursor} ->
         assert records == [signal]
         assert {:ok, _epoch} = Store.append(nil, run, [signal], epoch)
     end

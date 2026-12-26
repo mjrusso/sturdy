@@ -86,14 +86,14 @@ defmodule ApprovalExample.Store do
       {:ok, %{next_offset: ^cursor}} ->
         case write(run, [edit], cursor, {@producer, cursor, 0}) do
           {:ok, %{result: :appended}} -> :ok
-          {:ok, %{result: :duplicate}} -> {:error, :stale_preview}
-          {:error, {:stale_epoch, _}} -> {:error, :stale_preview}
-          {:error, :stream_seq_conflict} -> {:error, :stale_preview}
+          {:ok, %{result: :duplicate}} -> {:error, :stale_cursor}
+          {:error, {:stale_epoch, _}} -> {:error, :stale_cursor}
+          {:error, :stream_seq_conflict} -> {:error, :stale_cursor}
           {:error, _reason} = error -> error
         end
 
       {:ok, _head} ->
-        {:error, :stale_preview}
+        {:error, :stale_cursor}
 
       {:error, _reason} = error ->
         error

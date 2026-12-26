@@ -60,6 +60,11 @@ defmodule Sturdy.StoreTest do
     defdelegate claim(pid, run, generation), to: Memory
     defdelegate append(pid, run, records, epoch), to: Memory
 
+    def commit_edit(pid, run, cursor, edit) do
+      :ok = Sturdy.signal({Memory, pid}, run, "go", "done")
+      Memory.commit_edit(pid, run, cursor, edit)
+    end
+
     def park(pid, run, epoch, cursor, [%{kind: :next_signal}] = calls) do
       signal = %{"type" => "signal", "topic" => run, "value" => "done"}
       {:ok, records, _head} = Memory.load(pid, run, nil)
@@ -75,6 +80,20 @@ defmodule Sturdy.StoreTest do
   def wait(_), do: Sturdy.Program.next_signal("go")
 
   def sleep(_), do: Sturdy.Program.sleep(0)
+
+  test "a signal racing with the store's edit makes the preview stale" do
+    {:ok, pid} = Memory.start_link()
+
+    {:ok, preview} =
+      Sturdy.preview(
+        store: {RacingStore, pid},
+        run_id: "run",
+        entry: {__MODULE__, :wait},
+        program_version: "v2"
+      )
+
+    assert {:error, :stale_preview} = Sturdy.commit_edit(preview)
+  end
 
   test "a signal racing with park is consumed without a second wake" do
     {worker, _pid} = start_race(:wait, "go")

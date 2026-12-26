@@ -184,7 +184,7 @@ defmodule Sturdy.Store do
   fence all earlier epochs, and advance the
   [program selection generation](#module-program-selection-generation) in one operation
   serialized with every write and claim. On a mismatch, return
-  `{:error, :stale_preview}` and leave the journal and claim intact.
+  `{:error, :stale_cursor}` and leave the journal and claim intact.
   Storage errors can leave the commit status unknown, as with `c:append/4`.
   """
   @callback commit_edit(config :: term(), run_id :: term(), cursor :: term(), journal_record()) ::
@@ -230,6 +230,7 @@ defmodule Sturdy.Store do
   end
 
   defp edit_result(:ok), do: :ok
+  defp edit_result({:error, :stale_cursor}), do: {:error, :stale_preview}
   defp edit_result({:error, _reason} = error), do: error
   defp edit_result(_result), do: {:error, :invalid_edit_result}
 

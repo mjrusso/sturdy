@@ -42,7 +42,7 @@ defmodule Sturdy.Store.Memory do
 
         {:ok, Map.put(state, run, edited)}
       else
-        {{:error, :stale_preview}, state}
+        {{:error, :stale_cursor}, state}
       end
     end)
   end

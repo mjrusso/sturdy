@@ -92,7 +92,7 @@ defmodule Sturdy.StoreContract do
     assert {:error, :stale_selection} = Store.claim(store, run, 3)
 
     edit = Record.edit("v2")
-    assert {:error, :stale_preview} = adapter.commit_edit(config, run, stale_cursor, edit)
+    assert {:error, :stale_cursor} = adapter.commit_edit(config, run, stale_cursor, edit)
 
     assert {:ok, next_epoch} = Store.append(store, run, [record(6)], epoch)
 
