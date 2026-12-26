@@ -482,9 +482,11 @@ calls, and read the journal even when the worker has stopped.
 - `complete/3` records the outcome of an external call. Pass the call
   from `dispatch/2`, a `{:waiting, calls}` event, or the journal.
 
-If you need to record an outcome and update application data in one
-transaction, use [`Sturdy.Store.completion/3`][completion] to build the
-record. Your store writes it and arranges to wake the run.
+To record an outcome and update application data in one transaction,
+build the record with [`Sturdy.Store.completion/4`][completion]. If later
+calls depend on information their arguments don't capture, supply
+[dependency IDs][dependency-ids] with `deps:`. Your store writes the record
+and arranges to wake the run.
 
 Use `Sturdy.journal(store, run_id)` to [inspect the current segment](#inspect-the-journal).
 Pass `segment: n` to see an earlier segment as it was when it ended.
@@ -973,7 +975,7 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [host-api]: https://hexdocs.pm/sturdy/Sturdy.html
 [store-contract]: https://hexdocs.pm/sturdy/Sturdy.StoreContract.html
 [park]: https://hexdocs.pm/sturdy/Sturdy.Store.html#c:park/5
-[completion]: https://hexdocs.pm/sturdy/Sturdy.Store.html#completion/3
+[completion]: https://hexdocs.pm/sturdy/Sturdy.Store.html#completion/4
 [store-api]: https://hexdocs.pm/sturdy/Sturdy.Store.html
 [handler-api]: https://hexdocs.pm/sturdy/Sturdy.Handler.html
 [dependency-ids]: https://hexdocs.pm/sturdy/Sturdy.Handler.html#module-dependency-ids

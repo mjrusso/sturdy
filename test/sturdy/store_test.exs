@@ -110,10 +110,14 @@ defmodule Sturdy.StoreTest do
   end
 
   test "completion validates a stored outcome without a live worker" do
-    assert {:ok, %{"segment" => 3, "key" => "k", "error" => "lost"}} =
+    assert {:ok, %{"segment" => 3, "key" => "k", "error" => "lost", "deps" => []}} =
              Sturdy.Store.completion(3, "k", {:error, "lost"})
 
     assert {:error, :invalid_completion} = Sturdy.Store.completion(3, "k", {:ok, self()})
+
+    for opts <- [[deps: [:turn]], [deps: [<<255>>]], [unknown: []], nil, [{:deps, []} | :bad]] do
+      assert {:error, :invalid_completion} = Sturdy.Store.completion(3, "k", {:ok, "A"}, opts)
+    end
   end
 
   test "claims ignore selections after the first return, even across batches" do

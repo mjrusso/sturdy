@@ -906,6 +906,31 @@ defmodule Sturdy.PreviewTest do
       assert_receive {:sturdy, _, _id, {:returned, ["A", "B", "C"]}}
     end
 
+    test "a changed dependency prevents reuse of an unchanged downstream call", ctx do
+      worker = start(ctx, :chain_longer)
+      answer(assert_dispatched("a"), "A")
+      original = assert_dispatched("b")
+      answer(original, "B")
+      assert_dispatched("c")
+      :ok = GenServer.stop(worker)
+
+      {:ok, preview} = preview(ctx, :chain_reworded)
+      :ok = Sturdy.commit_edit(preview)
+      replacement = start(ctx, :chain_reworded, program_version: "v2")
+      first = assert_dispatched("a")
+      :ok = GenServer.stop(replacement)
+
+      {:ok, result} =
+        Sturdy.Store.completion(first.segment, first.key, {:ok, "A"}, deps: ["new-turn"])
+
+      {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, [result], nil)
+
+      start(ctx, :chain_reworded, program_version: "v2")
+      second = assert_dispatched("b")
+      assert second.deps == ["new-turn"]
+      assert second.key != original.key
+    end
+
     test "a preview needs a program version", ctx do
       assert_raise ArgumentError, ~r/the :program_version option is required/, fn ->
         Sturdy.preview(store: ctx.store, run_id: ctx.id, entry: {Programs, :chain})

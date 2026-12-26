@@ -152,18 +152,23 @@ defmodule Sturdy.Store do
 
   Pass the recorded call's segment and key and either `{:ok, value}` or
   `{:error, reason}` with a [journal payload](Sturdy.Program.html#module-journal-payloads).
+  Optionally supply `deps:` with a list of [dependency IDs](Sturdy.Handler.html#module-dependency-ids).
+  Sturdy includes them in the keys of later calls in the same branch.
+
   Invalid arguments return `{:error, :invalid_completion}`. This function
   doesn't check whether the call exists or notify a worker.
 
   Append the record in the same order and with the same visibility as
   an outside append. For ordinary completions, use `Sturdy.complete/3`.
   """
-  @spec completion(pos_integer(), String.t(), term()) ::
+  @spec completion(pos_integer(), String.t(), term(), keyword()) ::
           {:ok, journal_record()} | {:error, :invalid_completion}
-  def completion(segment, key, outcome)
+  def completion(segment, key, outcome, opts \\ [])
+
+  def completion(segment, key, outcome, opts)
       when is_integer(segment) and segment > 0 and is_binary(key) do
-    if String.valid?(key) do
-      {:ok, Record.completion(%{segment: segment, key: key}, outcome, [])}
+    if String.valid?(key) and Keyword.keyword?(opts) do
+      {:ok, Record.completion(%{segment: segment, key: key}, outcome, opts)}
     else
       {:error, :invalid_completion}
     end
@@ -171,7 +176,7 @@ defmodule Sturdy.Store do
     ArgumentError -> {:error, :invalid_completion}
   end
 
-  def completion(_, _, _), do: {:error, :invalid_completion}
+  def completion(_, _, _, _), do: {:error, :invalid_completion}
 
   @doc """
   Optional. Appends the `edit` record if the journal head equals `cursor`,

@@ -132,9 +132,11 @@ defmodule Sturdy.Handler do
 
   Use dependency IDs when a later call depends on an earlier result that its
   arguments don't show, such as a conversation an agent continues from turn
-  to turn. A handler attaches them to an outcome, such as the ID of an agent
-  turn, with the `deps:` option, either in the outcome `dispatch/2` returns
-  or in `Sturdy.complete/3`:
+  to turn.
+
+  Supply `deps:` in the outcome returned by `dispatch/2`, in `Sturdy.complete/3`,
+  or in `Sturdy.Store.completion/4` when recording the outcome in your own
+  transaction.
 
       def dispatch(%Sturdy.Call{name: "turn"} = call, _config) do
         {reply, turn_id} = MyApp.Agent.turn(call.args)

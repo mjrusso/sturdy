@@ -470,8 +470,14 @@ defmodule Sturdy.WorkerTest do
     first = assert_dispatched("a")
     kill(worker)
 
+    {:ok, _, cursor} = Sturdy.Store.load(ctx.store, ctx.id, nil)
+
+    {:ok, record} =
+      Sturdy.Store.completion(first.segment, first.key, {:ok, "A"}, deps: ["turn-a"])
+
+    assert {:ok, nil} = Sturdy.Store.append(ctx.store, ctx.id, [record], nil)
     assert :ok = Sturdy.complete(first, {:ok, "A"}, deps: ["turn-a"])
-    assert :ok = Sturdy.complete(first, {:ok, "A"}, deps: ["turn-a"])
+    assert {:ok, [^record, ^record], _} = Sturdy.Store.load(ctx.store, ctx.id, cursor)
 
     start(ctx, :chain)
     second = assert_dispatched("b")
