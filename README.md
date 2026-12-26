@@ -59,11 +59,11 @@ for the program, host, and adapter interfaces.
 
 ## Quickstart
 
-In this example, the purchase program fails after receiving approval.
-You'll preview a fix, then start a new worker to finish the same run
-with the original quote and approval.
+In this example, the purchase program **fails on purpose** after
+receiving approval. You'll preview a fix, then start a new worker to
+finish the same run with the original quote and approval.
 
-Copy the four Elixir blocks below into `quickstart.exs` in order. The
+Copy the Elixir blocks below into `quickstart.exs` in order. The
 script installs Sturdy from Hex. You don't need a Mix project or any
 external services.
 
@@ -151,11 +151,6 @@ Use string interpolation to format the price. Give the fixed program
 a new module name, `FixedPurchase`, so both versions can coexist in the
 same BEAM.
 
-Keep the run ID, store, and handler. Change the entry function and
-version label, then preview the fix. Check that the preview returns the
-expected result and lists no new calls. Commit the edit and start
-a worker with the same options you previewed.
-
 ```elixir
 defmodule FixedPurchase do
   def run(item) do
@@ -164,19 +159,34 @@ defmodule FixedPurchase do
     "#{item} at $#{price}: #{decision}"
   end
 end
+```
 
+Keep the run ID, store, and handler. Change the entry function and
+version label, then preview the fix against the journal.
+
+```elixir
 options = Keyword.merge(options, entry: {FixedPurchase, :run}, program_version: "v2")
 
 {:ok, preview} = Sturdy.preview(options)
 current = Sturdy.Preview.current(preview)
+
 {:returned, "notebook at $12: approved"} = current.outcome
 [] = current.new_calls
+
 IO.inspect(current.outcome, label: "outcome")
 IO.inspect(current.new_calls, label: "new_calls")
+```
+
+The preview shows that the fixed program can finish using the original
+quote and approval. Commit the edit and start a replacement worker with
+the same options you previewed.
+
+```elixir
 :ok = Sturdy.commit_edit(preview)
 
 {:ok, replacement} = Sturdy.Worker.start_link(options)
 {:returned, result} = next_event.(replacement)
+
 IO.puts(result)
 ```
 
@@ -193,8 +203,9 @@ for call <- Sturdy.Journal.calls(journal) do
 end
 ```
 
-Run `elixir quickstart.exs`. The script prints the original error, the
-preview, the result after the fix, and the two recorded calls.
+Run `elixir quickstart.exs`. **The `ArgumentError` is expected.**
+The script continues, previews the fix, and finishes the run using
+the recorded quote and approval.
 
 ```text
 Pricing notebook
