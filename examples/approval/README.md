@@ -1,16 +1,22 @@
-# Durable approval with Kettlecorn and Slap
+# Resume an approval run after a restart
 
-The [guest program](guest/approval.ex) records the current time, asks the
-[host handler](lib/quote_handler.ex) for a quote, and waits for approval.
-The [store](lib/store.ex) saves the journal in a local
-[Slap](https://hex.pm/packages/slap_streams) stream so you can
-resume the run after restarting the application.
+A program gets a quote for a notebook and waits for approval. The
+application exits while the program waits. You'll restart it to approve
+the purchase and finish the run with the original quote.
 
-Use the [quickstart](../../README.md#quickstart) to try the edit API with
-the in-memory store.
+You can even [edit the program](#edit-the-stopped-run) while it's
+stopped. When you restart the application, Sturdy runs the new code
+using the recorded quote.
 
-The example uses Elixir 1.20 and Erlang/OTP 29. Run `nix develop` from the
-repository root, then run these commands in that same shell.
+The [quickstart](../../README.md#quickstart) keeps the journal in memory.
+Here, the application saves it to disk in a local
+[Slap](https://hex.pm/packages/slap_streams) stream. The `start`, `edit`,
+and `approve` commands each open the journal in the directory you supply.
+
+## Run the example
+
+From the repository root, run `nix develop` to get Elixir 1.20 and
+Erlang/OTP 29. Run the remaining commands in that shell.
 
 ```sh
 just bootstrap
@@ -19,45 +25,72 @@ mix deps.get
 mix kettlecorn.install
 ```
 
+The [program](guest/approval.ex) runs in a
+[Kettlecorn](https://hex.pm/packages/kettlecorn) sandbox. The Elixir
+application outside the sandbox runs the [quote handler](lib/quote_handler.ex)
+and manages the [journal store](lib/store.ex).
+
 ## Stop and resume the run
+
+The example always uses the run ID `/sturdy/approval`. A fresh directory
+gives you an empty journal for that ID. Keep the shell open so you can
+reuse `$data` when you approve the purchase.
 
 ```sh
 data="$(mktemp -d)"
 mix run approval.exs start "$data"
+```
+
+Look for `Generated quote` and note the quote's `id` and `requested_at`.
+Once the worker records the approval wait, the command stops the worker
+and exits.
+
+Now send approval and start a new worker for the same run.
+
+```sh
 mix run approval.exs approve "$data"
 ```
 
-`start` prints `Generated quote` and exits after recording the approval wait.
-`approve` opens the same journal, records approval, and starts a new guest.
-The quote in `Returned` should have the same ID and timestamp. Use a fresh
-data directory to generate a new quote.
+Compare the quote in `Returned` with the one printed by `start`. The ID
+and timestamp match, and **`Generated quote` appears only once** across
+the two commands. The program ran from the top, but Sturdy reused the
+recorded clock reading and quote. The approval signal let the program
+finish.
 
 ## Edit the stopped run
 
-Use a fresh data directory and run `edit` between `start` and `approve`:
+[Version 2](guest/approval_v2.ex) adds `program_version` to the return
+value. It makes the same calls as the original program, so it can reuse
+the quote and the approval wait.
+
+Start a new run in a fresh directory. This time, preview and commit the
+edit before approving the purchase.
 
 ```sh
 data="$(mktemp -d)"
 mix run approval.exs start "$data"
 mix run approval.exs edit "$data"
+```
+
+The [edit command](approval.exs) checks that version 2 reaches the
+existing approval wait without making any new calls. It then records
+the version label in the journal and prints `Committed v2`.
+
+```sh
 mix run approval.exs approve "$data"
 ```
 
-`edit` previews [v2](guest/approval_v2.ex) against the journal, checks that
-it reaches the approval wait without adding calls, and commits the version
-to Slap. `approve` reads the selected version from the journal. The return
-includes `"program_version":"v2"` and the original quote.
-
-Send all journal writes through the adapter. It assigns every append a Slap
-stream sequence based on the starting offset. An edit uses the preview's
-offset for both the sequence check and the new producer epoch. A concurrent
-write invalidates the preview, and a committed edit fences earlier workers.
+The application reads the version label from the journal to choose
+which code to run. Look for `"program_version":"v2"` in `Returned`,
+alongside the original quote and `"decision":"approved"`.
 
 ## Check an edited guest program
 
-The `check` command compiles the guest program and checks its calls without
-opening a journal or invoking `Approval.run/1`. Replace `Program.now/0` with
-a direct clock read in a copy of the source:
+The program uses `Program.now/0` so replay gives it the original timestamp.
+A direct clock read could change the arguments to the quote request and
+cause the handler to generate a second quote.
+
+Try replacing the clock read in a temporary copy of the program.
 
 ```sh
 edited="$(mktemp -d)/approval.ex"
@@ -65,45 +98,77 @@ sed 's/Program.now()/DateTime.utc_now()/' guest/approval.ex > "$edited"
 mix run approval.exs check "$edited"
 ```
 
-The check reports the line with `DateTime.utc_now/0`. Run
-`mix run approval.exs check` to check the original program.
+**This check fails on purpose.** Sturdy points to the line that calls
+`DateTime.utc_now/0`. The command compiles the program and checks its
+calls without opening a journal or running `Approval.run/1`.
 
-## Wake a stopped worker
+Run the check without a file argument to verify the original program.
+It prints `Guest program passed the replay check.`
 
-The [wake-up tests](test/wakeup_test.exs) use the same Slap store with a
-shorter program that waits for approval until a deadline. They use Sturdy's
-Process runtime, so you can run them without installing Kettlecorn.
+```sh
+mix run approval.exs check
+```
+
+## How it works
+
+### Wake a stopped worker
+
+In the walkthrough, you decide when to run `approve`. In an application,
+approval might arrive while the worker is stopped, or a deadline might
+pass while the host is offline. The [wake-up tests](test/wakeup_test.exs)
+show how a single host can recover both events by periodically scanning
+the journals of known runs.
 
 ```sh
 mix test test/wakeup_test.exs
 ```
 
-One host periodically scans the journals of known runs. It handles stops,
-edits, and starts for each run in order. The tests call `scan/2` explicitly
-and pass the result of each scan to the next.
+The tests use the same Slap store with Sturdy's Process runtime, so they
+don't need Kettlecorn. Each call to `scan/2` checks the journals once
+and returns the state to pass to the next scan.
 
-When a worker reports a wait, the host stops it and remembers the program
-version and call. A later scan resumes the run if the version changes, the
-call gets an outcome, or its deadline passes. Idle runs need no process of
-their own. To reduce the delay before the next scan, the host can also
-check a run when the store reports a write to its journal.
+#### Decide when to resume
 
-Each program in these tests waits for one call at a time, with a finite
-deadline. For a call without a deadline, wait for an outcome or a change
-in the program version.
+The host handles starts, stops, and edits for each run one at a time.
 
-For parallel programs, track every call in the worker's `{:waiting, calls}` event.
-Resume the run when any of those calls gets an outcome or reaches its
-deadline.
+1. When a worker reports `{:waiting, calls}`, the host stops it and
+   remembers the program version and blocking call for the next scan.
+2. On each scan, the host leaves the run idle only if the program version
+   and segment are unchanged and the same call is still active, has no
+   outcome, and hasn't reached its deadline. Otherwise, the host starts
+   a worker.
+3. If a worker fails or loses its claim, the host pauses the run. Later
+   scans skip it until the host clears the pause. The tests keep pauses
+   in memory. To preserve them across restarts, save them with the list
+   of runs to scan.
 
-After a restart, the host replays unfinished runs to find out what the
-current code needs. In one test, an edit replaces a quote request with an
-approval wait. Once approval arrives, `Sturdy.Journal.pending/1` lists only
-the old quote. Waiting for that quote would delay a run that can already
-finish. Replay can dispatch unfinished work again, so handlers must tolerate
-repeated requests.
+Each program in the tests waits for one call at a time. For parallel
+programs, track every call in the waiting event and resume when any one
+gets an outcome or reaches its deadline. A store notification can
+trigger an earlier scan.
 
-The host pauses a run if its worker fails or loses ownership. Later scans
-skip it until the host clears that status. The example keeps this status in
-memory. To preserve pauses across restarts, save them with the list of runs
-to scan.
+#### Recover after an edit
+
+After a restart, the host has forgotten which calls were blocking each
+run. On the first scan, it replays each unfinished run with the version
+selected in the journal to find out what still blocks it.
+
+One test replaces a pending quote request with an approval wait. Once
+approval arrives, `Sturdy.Journal.pending/1` lists only the old quote.
+The edited program can already finish. Waiting for every pending call
+would leave it stuck until the quote arrived.
+
+Replay can dispatch unfinished work again, so
+[make repeated requests safe](../../README.md#handle-repeated-dispatches).
+
+### How the store commits an edit
+
+Route all journal writes through the [Slap adapter](lib/store.ex).
+It uses each append's starting offset as its stream sequence. For an
+edit, the adapter also uses the preview's offset as the new producer
+epoch.
+
+If another writer appends first, the offset changes and the edit fails.
+If the edit commits first, Slap rejects further writes from the old
+worker. See [Preview and apply an edit](../../README.md#preview-and-apply-an-edit)
+for how to handle a stale preview.
