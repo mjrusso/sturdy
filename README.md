@@ -38,12 +38,14 @@ preview shows the corrected result using the original quote and approval.
 If a call needs a new result, the preview reports the call without
 dispatching it.
 
-- **[Quickstart](#quickstart)** — Fix the purchase program and finish the
-  same run in one script.
-- **[Approval example][approval-example]** — Persist an edit in [Slap][slap]
-  and resume the run after restarting the application.
-- **[Playground][playground]** — Run and edit programs in a Phoenix LiveView
-  app and explore the journal as a tree.
+Here are a few ways to try Sturdy:
+
+- **[Quickstart](#quickstart)** — Fix the bug in the purchase example
+  above and finish the same run.
+- **[Approval example][approval-example]** — Edit a stopped run and
+  resume it after restarting the application.
+- **[Playground][playground]** — Run and edit programs in your browser
+  and explore the journal as a tree.
 
 ## Install
 
@@ -980,7 +982,6 @@ Copyright (c) 2026, [Michael Russo](https://mjrusso.com).
 [approval-resume]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#stop-and-resume-the-run
 [approval-wakeup]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#wake-a-stopped-worker
 [approval-clock-check]: https://github.com/mjrusso/sturdy/blob/main/examples/approval/README.md#check-an-edited-guest-program
-[slap]: https://hex.pm/packages/slap_streams
 [payloads]: https://hexdocs.pm/sturdy/Sturdy.Program.html#module-journal-payloads
 [program-api]: https://hexdocs.pm/sturdy/Sturdy.Program.html
 [host-api]: https://hexdocs.pm/sturdy/Sturdy.html
