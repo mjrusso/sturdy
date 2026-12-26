@@ -18,7 +18,6 @@ for matching calls. Handlers may receive unfinished calls again.
   and keep the version 1 test values unchanged.
 - Decide everything about signals and deadlines from the order of records in
   the store, never from the order a worker meant to write them.
-- Do not publish to Hex until the API has settled.
 
 ## Working here
 
